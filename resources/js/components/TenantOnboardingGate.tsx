@@ -56,6 +56,21 @@ export default function TenantOnboardingGate() {
             },
         });
 
+    const paymentQuery = useQuery({
+        queryKey: ["saas-renovacao", tenant?.id],
+        enabled: Boolean(tenant?.id),
+        queryFn: async () => {
+            const response = await api.get("/api/saas/renovacao");
+
+            return response.data.data as {
+                mode: string;
+                needs_payment: boolean;
+            };
+        },
+        staleTime: 5000,
+        refetchOnWindowFocus: true,
+    });
+
     if (tenantLoading) {
         return (
             <div className="min-h-screen flex items-center justify-center bg-slate-50">
@@ -68,7 +83,7 @@ export default function TenantOnboardingGate() {
         return <Outlet />;
     }
 
-    if (query.isLoading) {
+    if (query.isLoading || paymentQuery.isLoading) {
         return (
             <div className="min-h-screen flex items-center justify-center bg-slate-50">
                 <LoaderCircle className="w-8 h-8 animate-spin text-indigo-600" />
@@ -76,7 +91,7 @@ export default function TenantOnboardingGate() {
         );
     }
 
-    if (query.isError) {
+    if (query.isError || paymentQuery.isError) {
         return (
             <div className="min-h-screen flex items-center justify-center bg-slate-50 px-6">
                 <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 text-center">
@@ -104,9 +119,45 @@ export default function TenantOnboardingGate() {
         );
     }
 
-    const required =
-        query.data?.required ??
-        false;
+    const required = query.data?.required ?? false;
+
+    const payment = paymentQuery.data;
+
+    const paymentPath =
+        payment?.mode === "initial"
+            ? "/checkout"
+            : "/renovacao";
+
+    if (
+        payment?.needs_payment &&
+        location.pathname !== paymentPath
+    ) {
+        return (
+            <Navigate to={paymentPath} replace />
+        );
+    }
+
+    if (
+        (
+            location.pathname === "/checkout" ||
+            location.pathname === "/renovacao"
+        ) &&
+        !payment?.needs_payment
+    ) {
+        return (
+            <Navigate
+                to={required ? "/onboarding" : "/painel"}
+                replace
+            />
+        );
+    }
+
+    if (
+        location.pathname === "/checkout" ||
+        location.pathname === "/renovacao"
+    ) {
+        return <Outlet />;
+    }
 
     if (
         required &&

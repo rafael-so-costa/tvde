@@ -81,6 +81,24 @@ class UpdateBackofficePlanRequest extends FormRequest
                 'max:65535',
             ],
 
+            'price_monthly' => [
+                'sometimes',
+                'nullable',
+                'numeric',
+                'gt:0',
+                'decimal:0,2',
+                'max:99999999.99',
+            ],
+
+            'price_yearly' => [
+                'sometimes',
+                'nullable',
+                'numeric',
+                'gt:0',
+                'decimal:0,2',
+                'max:99999999.99',
+            ],
+
             'limits' => [
                 'required',
                 'array',

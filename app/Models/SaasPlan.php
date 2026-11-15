@@ -18,6 +18,8 @@ class SaasPlan extends Model
         'limits',
         'features',
         'ordem',
+        'price_monthly',
+        'price_yearly',
     ];
 
     protected function casts(): array
@@ -27,6 +29,8 @@ class SaasPlan extends Model
             'limits' => 'array',
             'features' => 'array',
             'ordem' => 'integer',
+            'price_monthly' => 'decimal:2',
+            'price_yearly' => 'decimal:2',
         ];
     }
 

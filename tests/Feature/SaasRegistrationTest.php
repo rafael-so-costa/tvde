@@ -4,6 +4,7 @@ use App\Models\Empresa;
 use App\Models\Profile;
 use App\Models\Role;
 use App\Models\SaasPlan;
+use App\Models\SaasSubscription;
 use App\Models\Tenant;
 use App\Models\User;
 use Database\Seeders\RoleSeeder;
@@ -360,3 +361,71 @@ test(
         )->toBe(0);
     }
 );
+test('5c2a registo cria subscricao pendente sem periodo financeiro', function () {
+    $this->post(
+        '/registar',
+        saasRegistrationTestPayload()
+    )->assertRedirect('/onboarding');
+
+    $tenant = Tenant::query()
+        ->where('nif', '500123456')
+        ->firstOrFail();
+
+    $subscription = SaasSubscription::query()
+        ->where('tenant_id', $tenant->id)
+        ->firstOrFail();
+
+    expect($subscription->status)
+        ->toBe(SaasSubscription::STATUS_PENDING_PAYMENT);
+
+    expect($subscription->price_amount)
+        ->toBeNull();
+
+    expect($subscription->current_period_starts_at)
+        ->toBeNull();
+
+    expect($subscription->current_period_ends_at)
+        ->toBeNull();
+
+    expect($subscription->saas_plan_id)
+        ->toBe($tenant->saas_plan_id);
+});
+
+test('5c2a seeder preserva limites configurados no backoffice', function () {
+    $starter = SaasPlan::query()
+        ->where('codigo', 'starter')
+        ->firstOrFail();
+
+    expect($starter->limits)->toBe([
+        'empresas' => 1,
+        'veiculos' => 10,
+        'motoristas' => 10,
+        'utilizadores' => 10,
+    ]);
+
+    $starter->limits = [
+        'empresas' => 1,
+        'veiculos' => 37,
+        'motoristas' => 24,
+        'utilizadores' => 12,
+    ];
+
+    $starter->save();
+
+    $this->seed(SaasPlanSeeder::class);
+
+    $starter->refresh();
+
+    expect($starter->limits)->toBe([
+        'empresas' => 1,
+        'veiculos' => 37,
+        'motoristas' => 24,
+        'utilizadores' => 12,
+    ]);
+
+    expect(
+        SaasPlan::query()
+            ->where('codigo', 'starter')
+            ->count()
+    )->toBe(1);
+});

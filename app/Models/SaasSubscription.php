@@ -11,6 +11,8 @@ class SaasSubscription extends Model
 {
     use HasUuids;
 
+    public const STATUS_PENDING_PAYMENT = 'pending_payment';
+
     public const STATUS_TRIALING = 'trialing';
 
     public const STATUS_ACTIVE = 'active';

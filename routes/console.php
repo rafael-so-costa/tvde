@@ -92,3 +92,37 @@ Schedule::command(
 )
     ->everyTenMinutes()
     ->withoutOverlapping(10);
+
+Artisan::command(
+    'billing:ifthenpay-late-reconcile',
+    function () {
+        if (!filled(config(
+            'billing.providers.ifthenpay.backoffice_key'
+        ))) {
+            $this->warn(
+                'Backoffice Key não configurada. Reconciliação tardia não executada.'
+            );
+            return;
+        }
+
+        $result = app(
+            \App\Services\Billing\IfthenpayLatePaymentService::class
+        )->reconcile();
+
+        $this->info(sprintf(
+            'Pagamentos tardios: verificados=%d, confirmados=%d, não confirmados=%d, erros=%d',
+            $result['checked'],
+            $result['verified'],
+            $result['unconfirmed'],
+            $result['errors']
+        ));
+    }
+)->purpose(
+    'Verifica na Ifthenpay pagamentos de referências expiradas e sinaliza regularização financeira.'
+);
+
+Schedule::command(
+    'billing:ifthenpay-late-reconcile'
+)
+    ->everyTenMinutes()
+    ->withoutOverlapping(10);

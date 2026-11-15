@@ -6,6 +6,7 @@ use App\Models\Empresa;
 use App\Models\Profile;
 use App\Models\Role;
 use App\Models\SaasPlan;
+use App\Models\SaasSubscription;
 use App\Models\Tenant;
 use App\Models\TenantUser;
 use App\Models\User;
@@ -109,7 +110,8 @@ class SaasRegistrationService
                     $this->subscriptions
                         ->ensureForTenant(
                             $tenant,
-                            $starterPlan
+                            $starterPlan,
+                            SaasSubscription::STATUS_PENDING_PAYMENT
                         );
 
                 $empresa = new Empresa([

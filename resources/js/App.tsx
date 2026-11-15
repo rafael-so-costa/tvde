@@ -15,6 +15,10 @@ import ProprietarioShell from "./layouts/ProprietarioShell";
 
 
 
+const SaasRenewalPage = lazy(
+    () => import("./pages/SaasRenewalPage"),
+);
+
 const AlertsPage = lazy(
     () => import("./pages/AlertsPage"),
 );
@@ -52,6 +56,10 @@ const BackofficeBillingPage = lazy(
 const BackofficeBillingOrdersPage = lazy(
     () => import("./pages/BackofficeBillingOrdersPage"),
 );
+const BackofficeLatePaymentsPage = lazy(
+    () => import("./pages/BackofficeLatePaymentsPage"),
+);
+
 const BackofficeCouponsPage = lazy(
     () => import("./pages/BackofficeCouponsPage"),
 );
@@ -386,6 +394,10 @@ export default function App() {
                             element={<BackofficeBillingOrdersPage />}
                         />
                         <Route
+                            path="faturacao/regularizacoes"
+                            element={<BackofficeLatePaymentsPage />}
+                        />
+                        <Route
                             path="cupoes"
                             element={<BackofficeCouponsPage />}
                         />
@@ -527,6 +539,8 @@ export default function App() {
                 <Route element={<ManagementRoute />}>
                     <Route element={<TenantOnboardingGate />}>
                         <Route path="onboarding" element={<OnboardingPage />} />
+                        <Route path="checkout" element={<SaasRenewalPage />} />
+                        <Route path="renovacao" element={<SaasRenewalPage />} />
 
                         <Route element={<AppShell />}>
                             <Route

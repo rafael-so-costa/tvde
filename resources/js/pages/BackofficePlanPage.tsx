@@ -37,6 +37,8 @@ interface PlanForm {
     descricao: string;
     ativo: boolean;
     ordem: string;
+    price_monthly: string;
+    price_yearly: string;
 
     limits: {
         empresas: string;
@@ -58,6 +60,8 @@ const emptyForm: PlanForm = {
     descricao: "",
     ativo: true,
     ordem: "10",
+    price_monthly: "",
+    price_yearly: "",
 
     limits: {
         empresas: "",
@@ -152,6 +156,9 @@ export default function BackofficePlanPage() {
                     plan.ordem,
                 ),
 
+            price_monthly: plan.price_monthly ?? "",
+            price_yearly: plan.price_yearly ?? "",
+
             limits: {
                 empresas:
                     limitToString(
@@ -225,6 +232,12 @@ export default function BackofficePlanPage() {
                             Number(
                                 form.ordem,
                             ),
+
+                        price_monthly:
+                            form.price_monthly.trim() || null,
+
+                        price_yearly:
+                            form.price_yearly.trim() || null,
 
                         limits: {
                             empresas:
@@ -670,6 +683,67 @@ export default function BackofficePlanPage() {
                                 />
                             </Field>
                         </div>
+                    </div>
+                </section>
+
+                                <section className="rounded-2xl border border-slate-200 bg-white">
+                    <SectionHeader
+                        title="Preços comerciais"
+                        description="Defina o preço da subscrição mensal e anual, em euros. Um campo vazio impede a contratação dessa periodicidade."
+                    />
+
+                    <div className="grid gap-5 p-5 sm:grid-cols-2">
+                        <Field
+                            label="Preço mensal (€)"
+                            hint="Montante cobrado por cada período mensal."
+                            error={validationError(
+                                saveMutation.error,
+                                "price_monthly",
+                            )}
+                        >
+                            <input
+                                type="number"
+                                min="0.01"
+                                max="99999999.99"
+                                step="0.01"
+                                inputMode="decimal"
+                                value={form.price_monthly}
+                                onChange={(event) =>
+                                    setForm((current) => ({
+                                        ...current,
+                                        price_monthly: event.target.value,
+                                    }))
+                                }
+                                className={inputClass}
+                                placeholder="Introduza o preço mensal"
+                            />
+                        </Field>
+
+                        <Field
+                            label="Preço anual (€)"
+                            hint="Montante cobrado por cada período anual."
+                            error={validationError(
+                                saveMutation.error,
+                                "price_yearly",
+                            )}
+                        >
+                            <input
+                                type="number"
+                                min="0.01"
+                                max="99999999.99"
+                                step="0.01"
+                                inputMode="decimal"
+                                value={form.price_yearly}
+                                onChange={(event) =>
+                                    setForm((current) => ({
+                                        ...current,
+                                        price_yearly: event.target.value,
+                                    }))
+                                }
+                                className={inputClass}
+                                placeholder="Introduza o preço anual"
+                            />
+                        </Field>
                     </div>
                 </section>
 

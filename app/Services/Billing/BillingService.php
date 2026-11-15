@@ -645,13 +645,75 @@ class BillingService
             $charge->source_type ===
             BillingCharge::SOURCE_SAAS_SUBSCRIPTION
         ) {
-            $subscription =
-                SaasSubscription::query()
-                    ->find(
-                        $charge->source_id
-                    );
+            $subscription = SaasSubscription::query()
+                    ->lockForUpdate()
+                    ->find($charge->source_id);
 
-            if ($subscription) {
+            $isRenewal = (bool) data_get(
+                $charge->metadata,
+                'renewal',
+                false
+            );
+
+            if (
+                $isRenewal &&
+                (
+                    !$subscription ||
+                    (string) $subscription->tenant_id !==
+                        (string) $charge->tenant_id ||
+                    in_array($subscription->status, [
+                        SaasSubscription::STATUS_SUSPENDED,
+                        SaasSubscription::STATUS_CANCELED,
+                    ], true) ||
+                    (
+                        $subscription->status ===
+                            SaasSubscription::STATUS_ACTIVE &&
+                        $subscription->current_period_ends_at?->isFuture()
+                    )
+                )
+            ) {
+                throw ValidationException::withMessages([
+                    'subscription' =>
+                        'Esta renovação não pode ser ativada.',
+                ]);
+            }
+
+            if (
+                $subscription &&
+                (string) $subscription->tenant_id ===
+                    (string) $charge->tenant_id
+            ) {
+                if ($isRenewal) {
+                    $subscription->current_period_starts_at = $paidAt;
+                    $subscription->current_period_ends_at =
+                        $this->periodEnd(
+                            $paidAt,
+                            $subscription->billing_cycle
+                        );
+                    $subscription->trial_ends_at = null;
+                } elseif (
+                    $subscription->status ===
+                        SaasSubscription::STATUS_PENDING_PAYMENT
+                ) {
+                    if (
+                        $subscription->current_period_starts_at !== null ||
+                        $subscription->current_period_ends_at !== null
+                    ) {
+                        throw ValidationException::withMessages([
+                            'billing_cycle' =>
+                                'Período inicial inconsistente.',
+                        ]);
+                    }
+
+                    $subscription->starts_at = $paidAt;
+                    $subscription->current_period_starts_at = $paidAt;
+                    $subscription->current_period_ends_at =
+                        $this->periodEnd(
+                            $paidAt,
+                            $subscription->billing_cycle
+                        );
+                }
+
                 $subscription->status =
                     SaasSubscription::STATUS_ACTIVE;
 

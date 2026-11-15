@@ -36,6 +36,7 @@ class ListBackofficeSubscriptionsRequest extends FormRequest
             'status' => [
                 'nullable',
                 Rule::in([
+                    SaasSubscription::STATUS_PENDING_PAYMENT,
                     SaasSubscription::STATUS_TRIALING,
                     SaasSubscription::STATUS_ACTIVE,
                     SaasSubscription::STATUS_PAST_DUE,

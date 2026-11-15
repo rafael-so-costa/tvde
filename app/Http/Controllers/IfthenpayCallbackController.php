@@ -2,7 +2,9 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\BillingCharge;
 use App\Models\BillingPayment;
+use App\Services\Billing\IfthenpayLatePaymentService;
 use App\Services\Billing\BillingService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -12,7 +14,8 @@ use Illuminate\Validation\ValidationException;
 class IfthenpayCallbackController extends Controller
 {
     public function __construct(
-        private BillingService $billing
+        private BillingService $billing,
+        private IfthenpayLatePaymentService $latePayments
     ) {}
 
     public function __invoke(Request $request): Response
@@ -176,6 +179,54 @@ class IfthenpayCallbackController extends Controller
                 'amount_mismatch',
                 $payload
             );
+        }
+
+        // Referência expirada comunicada como paga:
+        // preservar evidência e reconciliar sem reativação imediata.
+        if (
+            $payment->status === BillingPayment::STATUS_EXPIRED
+        ) {
+            $charge = $payment->charge;
+
+            if (
+                $charge &&
+                $charge->status === BillingCharge::STATUS_EXPIRED &&
+                $charge->source_type ===
+                    BillingCharge::SOURCE_SAAS_SUBSCRIPTION &&
+                (
+                    (bool) data_get(
+                        $charge->metadata,
+                        'renewal',
+                        false
+                    ) ||
+                    (bool) data_get(
+                        $charge->metadata,
+                        'initial_checkout',
+                        false
+                    )
+                )
+            ) {
+                try {
+                    $this->latePayments->recordCallback(
+                        $payment,
+                        [
+                            'payment_datetime' =>
+                                $payload['payment_datetime'],
+                        ]
+                    );
+                } catch (ValidationException) {
+                    return $this->reject(
+                        'late_payment_review_rejected',
+                        $payload
+                    );
+                }
+
+                return response(
+                    'OK',
+                    200,
+                    ['Content-Type' => 'text/plain']
+                );
+            }
         }
 
         if (

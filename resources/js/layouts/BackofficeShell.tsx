@@ -201,6 +201,13 @@ export default function BackofficeShell() {
                         <WalletCards className="h-5 w-5 shrink-0" />
                         Faturação
                     </NavLink>
+                    <NavLink
+                        to="/backoffice/faturacao/regularizacoes"
+                        className={navClass}
+                    >
+                        <FileClock className="h-5 w-5 shrink-0" />
+                        Regularizações
+                    </NavLink>
                     <NavLink to="/backoffice/cupoes" className={navClass}>
                         <Tag className="h-5 w-5 shrink-0" />
                         Cupões promocionais

@@ -89,6 +89,13 @@ export default function BackofficeBillingPage() {
                         </Link>
 
                         <Link
+                            to="/backoffice/faturacao/regularizacoes"
+                            className="inline-flex h-10 items-center justify-center rounded-xl border border-amber-200 bg-amber-50 px-4 text-sm font-semibold text-amber-900 hover:bg-amber-100"
+                        >
+                            Regularizações financeiras
+                        </Link>
+
+                        <Link
                             to="/backoffice/assinaturas"
                             className="inline-flex h-10 items-center justify-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
                         >

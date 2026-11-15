@@ -9,7 +9,7 @@ class SaasPlanSeeder extends Seeder
 {
     public function run(): void
     {
-        SaasPlan::updateOrCreate(
+        SaasPlan::firstOrCreate(
             [
                 'codigo' => 'starter',
             ],
@@ -21,10 +21,10 @@ class SaasPlanSeeder extends Seeder
                 'ativo' => true,
 
                 'limits' => [
-                    'empresas' => null,
-                    'veiculos' => null,
-                    'motoristas' => null,
-                    'utilizadores' => null,
+                    'empresas' => 1,
+                    'veiculos' => 10,
+                    'motoristas' => 10,
+                    'utilizadores' => 10,
                 ],
 
                 'features' => [

@@ -13,7 +13,8 @@ class SaasSubscriptionService
 {
     public function ensureForTenant(
         Tenant $tenant,
-        SaasPlan $plan
+        SaasPlan $plan,
+        string $initialStatus = SaasSubscription::STATUS_ACTIVE
     ): SaasSubscription {
         $subscription =
             SaasSubscription::query()
@@ -27,7 +28,7 @@ class SaasSubscriptionService
             $subscription->fill([
                 'saas_plan_id' => $plan->id,
 
-                'status' => SaasSubscription::STATUS_ACTIVE,
+                'status' => $initialStatus,
 
                 'billing_cycle' => SaasSubscription::BILLING_MONTHLY,
 
@@ -35,13 +36,22 @@ class SaasSubscriptionService
 
                 'currency' => 'EUR',
 
+                'metadata' =>
+                    $initialStatus === SaasSubscription::STATUS_PENDING_PAYMENT
+                        ? ['checkout_required' => true]
+                        : null,
+
                 'starts_at' => $now,
 
-                'current_period_starts_at' => $now,
+                'current_period_starts_at' =>
+                    $initialStatus === SaasSubscription::STATUS_PENDING_PAYMENT
+                        ? null
+                        : $now,
 
-                'current_period_ends_at' => $now
-                    ->copy()
-                    ->addMonth(),
+                'current_period_ends_at' =>
+                    $initialStatus === SaasSubscription::STATUS_PENDING_PAYMENT
+                        ? null
+                        : $now->copy()->addMonth(),
             ]);
 
             $subscription->save();

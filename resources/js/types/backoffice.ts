@@ -164,6 +164,8 @@ export interface BackofficePlan {
     descricao: string | null;
     ativo: boolean;
     ordem: number;
+    price_monthly: string | null;
+    price_yearly: string | null;
     limits: BackofficePlanLimits;
     features: BackofficePlanFeatures;
     tenants_count: number;

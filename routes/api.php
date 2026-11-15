@@ -1334,3 +1334,7 @@ require __DIR__.'/productivity.php';
 require __DIR__.'/checklist_signatures.php';
 
 require __DIR__.'/contrato_pdf_preview.php';
+
+require __DIR__.'/saas_checkout.php';
+require __DIR__.'/saas_renewal.php';
+require __DIR__.'/backoffice_late_payments.php';

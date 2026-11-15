@@ -170,6 +170,10 @@ class BackofficePlanController extends Controller
 
             'ordem' => $plan->ordem,
 
+            'price_monthly' => $plan->price_monthly,
+
+            'price_yearly' => $plan->price_yearly,
+
             'limits' => [
                 'empresas' => data_get(
                     $plan->limits,

@@ -7,6 +7,9 @@ use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 use App\Models\Tenant;
+use App\Models\SaasSubscription;
+use App\Models\BillingCharge;
+use App\Models\BillingPayment;
 
 class ResolveTenant
 {
@@ -114,6 +117,179 @@ class ResolveTenant
 
         $request->attributes->set('tenant_id', $tenantId);
 
+        // O estado comercial nunca e recebido do cliente.
+        // A verificacao utiliza exclusivamente o tenant
+        // previamente autorizado e resolvido pelo servidor.
+        $subscription = SaasSubscription::query()
+            ->where('tenant_id', $tenantId)
+            ->first();
+
+        $requiresCheckout = $subscription && (
+            $subscription->status ===
+                SaasSubscription::STATUS_PENDING_PAYMENT ||
+            (bool) data_get(
+                $subscription->metadata,
+                'checkout_required',
+                false
+            ) ||
+            in_array($subscription->status, [
+                SaasSubscription::STATUS_PAST_DUE,
+                SaasSubscription::STATUS_SUSPENDED,
+                SaasSubscription::STATUS_CANCELED,
+            ], true) ||
+            (
+                $subscription->status ===
+                    SaasSubscription::STATUS_ACTIVE &&
+                (
+                    !$subscription->current_period_ends_at ||
+                    $subscription->current_period_ends_at->lte(now())
+                )
+            ) ||
+            (
+                $subscription->status ===
+                    SaasSubscription::STATUS_TRIALING &&
+                (
+                    !$subscription->trial_ends_at ||
+                    $subscription->trial_ends_at->lte(now())
+                )
+            )
+        );
+
+        if (
+            $requiresCheckout &&
+            ! $this->hasCommercialAccess($subscription) &&
+            ! $this->allowedWhilePaymentPending($request)
+        ) {
+            return response()->json([
+                'message' => 'A subscrição não possui acesso comercial válido.',
+                'code' => 'SAAS_PAYMENT_REQUIRED',
+                'subscription_status' => $subscription->status,
+                'checkout_url' =>
+                    $subscription->status ===
+                        SaasSubscription::STATUS_PENDING_PAYMENT
+                            ? '/checkout'
+                            : '/renovacao',
+            ], 402);
+        }
+
         return $next($request);
+    }
+
+    private function hasCommercialAccess(
+        SaasSubscription $subscription
+    ): bool {
+        $now = now();
+
+        if (
+            $subscription->status === SaasSubscription::STATUS_TRIALING
+        ) {
+            return $subscription->trial_ends_at !== null &&
+                $subscription->trial_ends_at->gt($now);
+        }
+
+        if (
+            $subscription->status !== SaasSubscription::STATUS_ACTIVE ||
+            $subscription->current_period_starts_at === null ||
+            $subscription->current_period_ends_at === null ||
+            $subscription->current_period_starts_at->gt($now) ||
+            ! $subscription->current_period_ends_at->gt($now)
+        ) {
+            return false;
+        }
+
+        return $subscription->billingCharges()
+            ->where('status', BillingCharge::STATUS_PAID)
+            ->where(
+                'paid_at',
+                '>=',
+                $subscription->current_period_starts_at
+            )
+            ->where(
+                'paid_at',
+                '<',
+                $subscription->current_period_ends_at
+            )
+            ->whereHas('payments', function ($query): void {
+                $query->where(
+                    'status',
+                    BillingPayment::STATUS_PAID
+                );
+            })
+            ->exists();
+    }
+
+    private function allowedWhilePaymentPending(Request $request): bool
+    {
+        $path = $request->path();
+        $method = $request->method();
+
+        if (
+            $method === 'GET' &&
+            $path === 'api/saas/renovacao'
+        ) {
+            return true;
+        }
+
+        if (
+            $method === 'POST' &&
+            $path === 'api/saas/renovacao/referencia'
+        ) {
+            return true;
+        }
+
+        // Identidade e permissoes necessarias para apresentar
+        // o ecrã de onboarding e pagamento.
+        if (
+            $method === 'GET' &&
+            in_array($path, [
+                'api/portal/identity',
+                'api/permissoes-atuais',
+                'api/onboarding',
+                'api/onboarding/progresso',
+            ], true)
+        ) {
+            return true;
+        }
+
+        // O cliente pode terminar o preenchimento inicial
+        // sem obter acesso aos modulos comerciais.
+        if (
+            $method === 'PATCH' &&
+            $path === 'api/onboarding'
+        ) {
+            return true;
+        }
+
+        // Ajuda e suporte continuam acessiveis.
+        if (
+            $method === 'GET' &&
+            (
+                $path === 'api/ajuda' ||
+                str_starts_with($path, 'api/ajuda/')
+            )
+        ) {
+            return true;
+        }
+
+        if (
+            in_array($method, ['GET', 'POST'], true) &&
+            (
+                $path === 'api/helpdesk' ||
+                str_starts_with($path, 'api/helpdesk/')
+            )
+        ) {
+            return true;
+        }
+
+        // Reservado aos proximos blocos de checkout.
+        // A declaracao nao cria estas rotas.
+        if (
+            in_array($method, ['GET', 'POST'], true) &&
+            $path === 'api/saas/checkout'
+        ) {
+            return true;
+        }
+
+        return false;
     }
 }
