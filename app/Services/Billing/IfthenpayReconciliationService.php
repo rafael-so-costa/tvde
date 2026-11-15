@@ -257,8 +257,115 @@ class IfthenpayReconciliationService
             );
         }
 
-        return count(
-            $payments
-        ) > 0;
+        // A API devolve uma lista de pagamentos.
+        // Uma lista nao vazia nao comprova que esta
+        // cobranca especifica tenha sido liquidada.
+
+        $expectedAmount = number_format(
+            (float) $payment->amount,
+            2,
+            '.',
+            ''
+        );
+
+        foreach ($payments as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+
+            $reference = trim((string) (
+                $item['reference']
+                ?? $item['Referencia']
+                ?? ''
+            ));
+
+            $requestId = trim((string) (
+                $item['requestId']
+                ?? $item['request_id']
+                ?? ''
+            ));
+
+            $orderId = trim((string) (
+                $item['orderId']
+                ?? $item['order_id']
+                ?? ''
+            ));
+
+            $rawAmount = str_replace(
+                ',',
+                '.',
+                trim((string) (
+                    $item['amount']
+                    ?? $item['Valor']
+                    ?? ''
+                ))
+            );
+
+            if (! preg_match(
+                '/\A\d+(?:\.\d{1,2})?\z/D',
+                $rawAmount
+            )) {
+                continue;
+            }
+
+            $actualAmount = number_format(
+                (float) $rawAmount,
+                2,
+                '.',
+                ''
+            );
+
+            if (
+                $reference !== (string) $payment->reference ||
+                $requestId !== (string) $payment->external_id ||
+                $orderId !== (string) $payment->provider_reference ||
+                $actualAmount !== $expectedAmount
+            ) {
+                continue;
+            }
+
+            // A API de listagem destina-se a pagamentos
+            // concluidos. Se devolver estado explicito,
+            // este nao pode indicar pendencia ou falha.
+
+            $status = strtolower(trim((string) (
+                $item['status']
+                ?? $item['paymentStatus']
+                ?? 'paid'
+            )));
+
+            if (! in_array(
+                $status,
+                [
+                    'paid',
+                    'completed',
+                    'confirmed',
+                    'settled',
+                    'success',
+                ],
+                true
+            )) {
+                continue;
+            }
+
+            // Se a entidade for devolvida, confirmar
+            // que corresponde tambem a esta referencia.
+
+            $entity = $item['entity']
+                ?? $item['Entidade']
+                ?? null;
+
+            if (
+                $entity !== null &&
+                trim((string) $entity) !==
+                    trim((string) $payment->entity)
+            ) {
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
     }
 }

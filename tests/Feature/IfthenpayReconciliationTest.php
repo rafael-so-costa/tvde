@@ -429,3 +429,80 @@ test(
         Http::assertNothingSent();
     }
 );
+
+test(
+    '5c2r2 rejeita pagamento divergente',
+    function (array $providerRecord) {
+        [$charge, $payment] = reconciliationPayment();
+
+        Http::fake([
+            'api.ifthenpay.com/v2/payments/read' =>
+                Http::response([
+                    'payments' => [$providerRecord],
+                ], 200),
+        ]);
+
+        $result = app(
+            IfthenpayReconciliationService::class
+        )->reconcilePending();
+
+        expect($result)->toBe([
+            'checked' => 1,
+            'confirmed' => 0,
+            'pending' => 1,
+            'errors' => 0,
+        ]);
+
+        expect($payment->refresh()->status)
+            ->toBe(BillingPayment::STATUS_PENDING);
+
+        expect($charge->refresh()->status)
+            ->toBe(BillingCharge::STATUS_PENDING);
+
+        expect($payment->paid_at)->toBeNull();
+        expect($charge->paid_at)->toBeNull();
+    }
+)->with([
+    'referencia diferente' => [[
+        'reference' => '999999999',
+        'requestId' => 'REQRECON123',
+        'orderId' => 'SAAS-202610-RECON',
+        'amount' => '19.90',
+    ]],
+    'request ID diferente' => [[
+        'reference' => '123456789',
+        'requestId' => 'OUTRO-REQUEST',
+        'orderId' => 'SAAS-202610-RECON',
+        'amount' => '19.90',
+    ]],
+    'order ID diferente' => [[
+        'reference' => '123456789',
+        'requestId' => 'REQRECON123',
+        'orderId' => 'OUTRA-COBRANCA',
+        'amount' => '19.90',
+    ]],
+    'montante diferente' => [[
+        'reference' => '123456789',
+        'requestId' => 'REQRECON123',
+        'orderId' => 'SAAS-202610-RECON',
+        'amount' => '0.01',
+    ]],
+    'estado pendente' => [[
+        'reference' => '123456789',
+        'requestId' => 'REQRECON123',
+        'orderId' => 'SAAS-202610-RECON',
+        'amount' => '19.90',
+        'status' => 'pending',
+    ]],
+    'entidade diferente' => [[
+        'reference' => '123456789',
+        'requestId' => 'REQRECON123',
+        'orderId' => 'SAAS-202610-RECON',
+        'amount' => '19.90',
+        'entity' => '99999',
+    ]],
+    'sem identificadores' => [[
+        'amount' => '19.90',
+        'status' => 'paid',
+    ]],
+]);
