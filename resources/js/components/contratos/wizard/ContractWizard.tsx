@@ -864,7 +864,7 @@ export default function ContractWizard({
                         )}
                 </div>
 
-                <footer className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-4 sm:px-7">
+                <footer className="grid shrink-0 grid-cols-2 gap-2 border-t border-slate-200 bg-slate-50 px-3 py-3 sm:flex sm:items-center sm:justify-between sm:gap-3 sm:px-7 sm:py-4">
                     <button
                         type="button"
                         onClick={
@@ -873,7 +873,7 @@ export default function ContractWizard({
                                 : back
                         }
                         disabled={saving}
-                        className="inline-flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-600 disabled:opacity-50"
+                        className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-600 disabled:opacity-50 sm:w-auto sm:px-4"
                     >
                         {step > 0 && (
                             <ArrowLeft className="h-4 w-4" />
@@ -898,7 +898,7 @@ export default function ContractWizard({
                                 setPreviewOpen(true);
                             }}
                             disabled={saving}
-                            className="inline-flex h-11 items-center rounded-xl border border-indigo-200 bg-indigo-50 px-4 text-sm font-semibold text-indigo-700 disabled:opacity-50"
+                            className="order-first col-span-2 inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-center text-sm font-semibold leading-snug text-indigo-700 disabled:opacity-50 sm:order-none sm:w-auto sm:px-4"
                         >
                             Pré-visualizar documento
                         </button>
@@ -913,7 +913,7 @@ export default function ContractWizard({
                                 saving ||
                                 typesQuery.isLoading
                             }
-                            className="inline-flex h-11 items-center gap-2 rounded-xl bg-indigo-600 px-5 text-sm font-semibold text-white disabled:opacity-50"
+                            className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3 text-sm font-semibold text-white disabled:opacity-50 sm:w-auto sm:px-5"
                         >
                             Continuar
 
@@ -924,7 +924,7 @@ export default function ContractWizard({
                             type="button"
                             onClick={submit}
                             disabled={saving}
-                            className="inline-flex h-11 items-center gap-2 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white disabled:opacity-50"
+                            className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-2 py-2 text-center text-sm font-semibold leading-snug text-white disabled:opacity-50 sm:w-auto sm:px-5"
                         >
                             {saving ? (
                                 <LoaderCircle className="h-4 w-4 animate-spin" />
