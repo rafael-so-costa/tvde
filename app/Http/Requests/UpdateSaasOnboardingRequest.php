@@ -2,6 +2,8 @@
 
 namespace App\Http\Requests;
 
+use App\Rules\InternationalPhone;
+use App\Support\PhoneNormalizer;
 use Illuminate\Foundation\Http\FormRequest;
 
 class UpdateSaasOnboardingRequest extends FormRequest
@@ -9,6 +11,17 @@ class UpdateSaasOnboardingRequest extends FormRequest
     public function authorize(): bool
     {
         return true;
+    }
+
+    protected function prepareForValidation(): void
+    {
+        if ($this->has('company_phone')) {
+            $this->merge([
+                'company_phone' => PhoneNormalizer::toE164(
+                    $this->input('company_phone')
+                ) ?? $this->input('company_phone'),
+            ]);
+        }
     }
 
     public function rules(): array
@@ -29,7 +42,8 @@ class UpdateSaasOnboardingRequest extends FormRequest
             'company_phone' => [
                 'required',
                 'string',
-                'max:50',
+                'max:20',
+                new InternationalPhone,
             ],
 
             'manager_name' => [

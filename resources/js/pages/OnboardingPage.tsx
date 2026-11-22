@@ -16,6 +16,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import api from "../lib/api";
+import InternationalPhoneInput from "../components/InternationalPhoneInput";
 
 import { useTenant } from "../contexts/TenantContext";
 
@@ -384,13 +385,11 @@ export default function OnboardingPage() {
                                             Telefone *
                                         </label>
 
-                                        <input
+                                        <InternationalPhoneInput
+                                            id="onboarding-company-phone"
                                             value={form.company_phone}
-                                            onChange={(event) =>
-                                                update(
-                                                    "company_phone",
-                                                    event.target.value,
-                                                )
+                                            onChange={(value) =>
+                                                update("company_phone", value)
                                             }
                                             required
                                             className={fieldClass}

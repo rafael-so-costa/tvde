@@ -23,6 +23,8 @@ import { Link } from "react-router-dom";
 import CrmPriorityBadge from "../components/CrmPriorityBadge";
 import CrmStageBadge from "../components/CrmStageBadge";
 import api from "../lib/api";
+import InternationalPhoneInput from "../components/InternationalPhoneInput";
+import { isValidPortugueseNif } from "../lib/portugueseNif";
 
 import type {
     BackofficeCrmLeadListResponse,
@@ -304,15 +306,18 @@ export default function BackofficeCrmLeadsPage() {
                             required
                         />
 
-                        <Field
-                            label="NIF"
-                            value={
-                                nif
-                            }
-                            onChange={
-                                setNif
-                            }
-                        />
+                        <div>
+                            <Field
+                                label="NIF"
+                                value={nif}
+                                onChange={setNif}
+                            />
+                            {nif.trim() !== "" && !isValidPortugueseNif(nif) && (
+                                <p className="mt-1 text-xs text-red-600">
+                                    Introduza um NIF/NIPC português válido.
+                                </p>
+                            )}
+                        </div>
 
                         <Field
                             label="Email"
@@ -325,15 +330,17 @@ export default function BackofficeCrmLeadsPage() {
                             type="email"
                         />
 
-                        <Field
-                            label="Telefone"
-                            value={
-                                phone
-                            }
-                            onChange={
-                                setPhone
-                            }
-                        />
+                        <div>
+                            <label className={labelClass}>
+                                Telefone
+                            </label>
+                            <InternationalPhoneInput
+                                id="crm-lead-phone-create"
+                                value={phone}
+                                onChange={setPhone}
+                                className={inputClass}
+                            />
+                        </div>
 
                         <div>
                             <label className={labelClass}>
@@ -378,6 +385,8 @@ export default function BackofficeCrmLeadsPage() {
                                 type="submit"
                                 disabled={
                                     !companyName.trim() ||
+                                    (nif.trim() !== "" &&
+                                        !isValidPortugueseNif(nif)) ||
                                     createMutation.isPending
                                 }
                                 className="inline-flex h-11 items-center gap-2 rounded-xl bg-indigo-600 px-5 text-sm font-semibold text-white disabled:opacity-50"

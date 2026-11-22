@@ -12,6 +12,7 @@ use App\Models\Motorista;
 use App\Models\Proprietario;
 use App\Models\TemplateContrato;
 use App\Models\Tenant;
+use App\Support\PhoneNormalizer;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -347,6 +348,27 @@ final class FrotaProRgpdV11Service
                 : '';
 
             $email = $contact;
+
+            if ($type === 'outro' && $contact !== '') {
+                if (filter_var($contact, FILTER_VALIDATE_EMAIL)) {
+                    $contact = Str::lower($contact);
+                    $email = $contact;
+                } else {
+                    $normalized = PhoneNormalizer::toE164(
+                        $contact
+                    );
+
+                    if ($normalized === null) {
+                        $errors['RGPD_OUTRO_CONTACTO'] =
+                            'Informe um e-mail ou telefone válido do titular externo.';
+
+                        $email = '';
+                    } else {
+                        $contact = $normalized;
+                        $email = '';
+                    }
+                }
+            }
 
             $identifier = $type === 'outro'
                 ? trim((string) (

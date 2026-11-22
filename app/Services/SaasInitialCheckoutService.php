@@ -13,8 +13,12 @@ class SaasInitialCheckoutService
 {
     public function catalog(): array
     {
+        // Planos sem preco mensal nao podem ser
+        // disponibilizados para contratacao.
         return SaasPlan::query()
             ->where('ativo', true)
+            ->whereNotNull('price_monthly')
+            ->where('price_monthly', '>', 0)
             ->orderBy('ordem')
             ->orderBy('nome')
             ->get()
@@ -132,6 +136,18 @@ class SaasInitialCheckoutService
             if (! $plan) {
                 throw ValidationException::withMessages([
                     'plan_code' => 'Plano indisponível.',
+                ]);
+            }
+
+            // Mesmo a contratacao anual exige que o plano
+            // tenha um preco mensal base configurado.
+            if (
+                $plan->price_monthly === null ||
+                (float) $plan->price_monthly <= 0
+            ) {
+                throw ValidationException::withMessages([
+                    'plan_code' =>
+                        'Este plano nao possui preco mensal configurado.',
                 ]);
             }
 

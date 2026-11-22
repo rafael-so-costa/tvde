@@ -29,14 +29,14 @@ function renewalRegister($test): Tenant
         'password' => 'SenhaTeste123',
         'password_confirmation' => 'SenhaTeste123',
         'company_name' => 'Frota Renovacao Lda',
-        'company_nif' => '500123456',
+        'company_nif' => '500123454',
         'company_email' => 'geral@renovacao.test',
         'company_phone' => '+351 210 000 000',
         'terms' => true,
     ])->assertRedirect('/onboarding');
 
     return Tenant::query()
-        ->where('nif', '500123456')
+        ->where('nif', '500123454')
         ->firstOrFail();
 }
 

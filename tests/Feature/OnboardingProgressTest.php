@@ -40,7 +40,7 @@ function onboardingProgressCreate($test): array
             'password'=>'SenhaTeste123',
             'password_confirmation'=>'SenhaTeste123',
             'company_name'=>'Frota Onboarding Lda',
-            'company_nif'=>'500987654',
+            'company_nif'=>'500987653',
             'company_email'=>'geral@onboarding.pt',
             'company_phone'=>'+351 210 100 100',
             'terms'=>true,
@@ -73,7 +73,7 @@ function onboardingProgressCreate($test): array
         Tenant::query()
             ->where(
                 'nif',
-                '500987654'
+                '500987653'
             )
             ->firstOrFail();
 

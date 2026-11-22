@@ -2,6 +2,10 @@
 
 namespace App\Http\Requests;
 
+use App\Rules\InternationalPhone;
+use App\Rules\PortugueseNif;
+use App\Support\PhoneNormalizer;
+use App\Support\PortugueseDataNormalizer;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Password;
@@ -22,10 +26,18 @@ class RegisterSaasRequest extends FormRequest
             'company_email' => $this->normalizeEmail(
                 $this->input('company_email')
             ),
-            'company_nif' => preg_replace(
-                '/\D+/',
-                '',
-                (string) $this->input('company_nif')
+            'company_nif' => PortugueseDataNormalizer::nif(
+                $this->input('company_nif')
+            ),
+            'phone' => PhoneNormalizer::toE164(
+                $this->input('phone')
+            ) ?? $this->input('phone'),
+            'company_phone' => PhoneNormalizer::toE164(
+                $this->input('company_phone')
+            ) ?? (
+                trim((string) $this->input('company_phone')) === ''
+                    ? null
+                    : $this->input('company_phone')
             ),
         ]);
     }
@@ -49,7 +61,8 @@ class RegisterSaasRequest extends FormRequest
             'phone' => [
                 'required',
                 'string',
-                'max:30',
+                'max:20',
+                new InternationalPhone,
             ],
 
             'password' => [
@@ -71,6 +84,7 @@ class RegisterSaasRequest extends FormRequest
                 'string',
                 'size:9',
                 'regex:/^\d{9}$/',
+                new PortugueseNif,
                 Rule::unique('tenants', 'nif'),
             ],
 
@@ -83,7 +97,8 @@ class RegisterSaasRequest extends FormRequest
             'company_phone' => [
                 'nullable',
                 'string',
-                'max:30',
+                'max:20',
+                new InternationalPhone,
             ],
 
             'terms' => [

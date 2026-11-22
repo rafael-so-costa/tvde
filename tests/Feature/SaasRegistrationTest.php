@@ -30,7 +30,7 @@ function saasRegistrationTestPayload(
         'password' => 'SenhaTeste123',
         'password_confirmation' => 'SenhaTeste123',
         'company_name' => 'Frota Teste Lda',
-        'company_nif' => '500123456',
+        'company_nif' => '500123454',
         'company_email' => 'geral@frotateste.pt',
         'company_phone' => '+351 210 000 000',
         'terms' => true,
@@ -59,7 +59,7 @@ test(
         $tenant = Tenant::query()
             ->where(
                 'nif',
-                '500123456'
+                '500123454'
             )
             ->firstOrFail();
 
@@ -101,7 +101,7 @@ test(
             'profiles',
             [
                 'user_id' => $user->id,
-                'telefone' => '+351 910 000 000',
+                'telefone' => '+351910000000',
             ]
         );
 
@@ -226,7 +226,7 @@ test(
         Tenant::create([
             'nome' => 'Empresa Existente',
             'slug' => 'empresa-existente',
-            'nif' => '500123456',
+            'nif' => '500123454',
             'ativo' => true,
         ]);
 
@@ -308,7 +308,7 @@ test(
             '/registar',
             saasRegistrationTestPayload([
                 'email' => 'segundo@frotateste.pt',
-                'company_nif' => '500123457',
+                'company_nif' => '500123462',
                 'company_email' => 'segunda@frotateste.pt',
             ])
         )
@@ -368,7 +368,7 @@ test('5c2a registo cria subscricao pendente sem periodo financeiro', function ()
     )->assertRedirect('/onboarding');
 
     $tenant = Tenant::query()
-        ->where('nif', '500123456')
+        ->where('nif', '500123454')
         ->firstOrFail();
 
     $subscription = SaasSubscription::query()
@@ -428,4 +428,64 @@ test('5c2a seeder preserva limites configurados no backoffice', function () {
             ->where('codigo', 'starter')
             ->count()
     )->toBe(1);
+});
+
+test('5c2y rejeita NIF com checksum incorreto', function () {
+    $this->post(
+        '/registar',
+        saasRegistrationTestPayload([
+            'company_nif' => '500123456',
+        ])
+    )->assertSessionHasErrors('company_nif');
+
+    expect(User::count())->toBe(0);
+    expect(Tenant::count())->toBe(0);
+});
+
+test('5c2y rejeita telefones invalidos', function () {
+    $this->post(
+        '/registar',
+        saasRegistrationTestPayload([
+            'phone' => '+351123',
+            'company_phone' => '+351123',
+        ])
+    )->assertSessionHasErrors([
+        'phone',
+        'company_phone',
+    ]);
+
+    expect(User::count())->toBe(0);
+    expect(Tenant::count())->toBe(0);
+});
+
+test('5c2y normaliza dados para formatos canonicos', function () {
+    $this->post(
+        '/registar',
+        saasRegistrationTestPayload([
+            'company_nif' => 'PT 500 123 454',
+            'phone' => '+34 612 345 678',
+            'company_phone' => '00351 213 456 789',
+        ])
+    )->assertRedirect('/onboarding');
+
+    $tenant = Tenant::query()
+        ->where('nif', '500123454')
+        ->firstOrFail();
+
+    $user = User::query()
+        ->where('email', 'gestor@frotateste.pt')
+        ->firstOrFail();
+
+    $empresa = Empresa::query()
+        ->where('tenant_id', $tenant->id)
+        ->firstOrFail();
+
+    expect(
+        Profile::query()
+            ->where('user_id', $user->id)
+            ->value('telefone')
+    )->toBe('+34612345678');
+
+    expect($tenant->telefone)->toBe('+351213456789');
+    expect($empresa->telemovel)->toBe('+351213456789');
 });

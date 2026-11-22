@@ -77,8 +77,7 @@ class StoreBackofficePlanRequest extends FormRequest
             ],
 
             'price_monthly' => [
-                'sometimes',
-                'nullable',
+                'required',
                 'numeric',
                 'gt:0',
                 'decimal:0,2',

@@ -22,6 +22,7 @@ import {
 import { ChangeEvent, FormEvent, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "../lib/api";
+import InternationalPhoneInput from "../components/InternationalPhoneInput";
 import {
     downloadAuthenticatedFile,
     openAuthenticatedFile,
@@ -986,16 +987,13 @@ export default function SinistrosPage({ mode }: Props) {
                                         </Field>
 
                                         <Field label="Telemóvel">
-                                            <input
-                                                value={
-                                                    form.telemovel_testemunha ??
-                                                    ""
-                                                }
-                                                onChange={(event) =>
+                                            <InternationalPhoneInput
+                                                id="sinistro-testemunha-telemovel"
+                                                value={form.telemovel_testemunha ?? ""}
+                                                onChange={(value) =>
                                                     setForm({
                                                         ...form,
-                                                        telemovel_testemunha:
-                                                            event.target.value,
+                                                        telemovel_testemunha: value,
                                                     })
                                                 }
                                                 className={inputClass}

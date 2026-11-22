@@ -1979,7 +1979,7 @@ test(
         $fields = (array) $contract->campos_preenchidos;
 
         expect($fields['RGPD_TITULAR_CONTACTO'] ?? null)
-            ->toBe('912345678');
+            ->toBe('+351912345678');
 
         expect($fields['RGPD_TITULAR_TIPO'] ?? null)
             ->toBe('outro');
@@ -3373,3 +3373,109 @@ test(
             ->toBe('Registo facultativo de deslocacoes acordado com o titular.');
     }
 );
+
+test('5c2y6 contacto externo normaliza telefone internacional', function (): void {
+    $fixture = rgpdV11IntegrationFixture();
+
+    $fields = rgpdV11Input();
+    $fields['RGPD_TITULAR_TIPO'] = 'outro';
+    $fields['RGPD_OUTRO_NOME'] = 'Titular Externo';
+    $fields['RGPD_OUTRO_NIF'] = '123456789';
+    $fields['RGPD_OUTRO_CONTACTO'] = '+34 612 345 678';
+
+    $snapshot = app(
+        FrotaProRgpdV11Service::class
+    )->snapshot(
+        $fixture['tenant']->id,
+        $fields,
+        null,
+        null,
+        $fixture['empresa']
+    );
+
+    expect($snapshot['RGPD_TITULAR_CONTACTO'])
+        ->toBe('+34612345678');
+
+    expect($snapshot['RGPD_TITULAR_EMAIL'])
+        ->toBe('');
+});
+
+test('5c2y6 contacto externo normaliza email', function (): void {
+    $fixture = rgpdV11IntegrationFixture();
+
+    $fields = rgpdV11Input();
+    $fields['RGPD_TITULAR_TIPO'] = 'outro';
+    $fields['RGPD_OUTRO_NOME'] = 'Titular Externo';
+    $fields['RGPD_OUTRO_NIF'] = '123456789';
+    $fields['RGPD_OUTRO_CONTACTO'] = 'EXTERNO@EXEMPLO.PT';
+
+    $snapshot = app(
+        FrotaProRgpdV11Service::class
+    )->snapshot(
+        $fixture['tenant']->id,
+        $fields,
+        null,
+        null,
+        $fixture['empresa']
+    );
+
+    expect($snapshot['RGPD_TITULAR_CONTACTO'])
+        ->toBe('externo@exemplo.pt');
+
+    expect($snapshot['RGPD_TITULAR_EMAIL'])
+        ->toBe('externo@exemplo.pt');
+});
+
+test('5c2y6 contacto externo invalido e rejeitado', function (): void {
+    $fixture = rgpdV11IntegrationFixture();
+
+    foreach ([
+        'contacto-invalido',
+        '+351123',
+        '123',
+        'email@',
+    ] as $invalid) {
+        $fields = rgpdV11Input();
+
+        $fields['RGPD_TITULAR_TIPO'] = 'outro';
+        $fields['RGPD_OUTRO_NOME'] = 'Titular Externo';
+        $fields['RGPD_OUTRO_NIF'] = '123456789';
+        $fields['RGPD_OUTRO_CONTACTO'] = $invalid;
+
+        try {
+            app(FrotaProRgpdV11Service::class)
+                ->snapshot(
+                    $fixture['tenant']->id,
+                    $fields,
+                    null,
+                    null,
+                    $fixture['empresa']
+                );
+
+            $this->fail(
+                'Contacto invalido aceite: '.$invalid
+            );
+        } catch (ValidationException $exception) {
+            expect($exception->errors())
+                ->toHaveKey('RGPD_OUTRO_CONTACTO');
+        }
+    }
+});
+
+test('5c2y6 externo continua sem assinatura remota', function (): void {
+    $service = app(FrotaProRgpdV11Service::class);
+
+    expect(fn () => $service->assertSigner(
+        [[
+            'placeholder' => 'ASSINATURA_TITULAR',
+            'modo' => 'remota',
+            'signatario_nome' => 'Titular Externo',
+            'signatario_email' => 'externo@exemplo.pt',
+        ]],
+        [
+            'RGPD_TITULAR_NOME' => 'Titular Externo',
+            'RGPD_TITULAR_TIPO' => 'outro',
+            'RGPD_TITULAR_EMAIL' => 'externo@exemplo.pt',
+        ]
+    ))->toThrow(ValidationException::class);
+});

@@ -12,10 +12,17 @@ import {
 import {
     usePortalIdentity,
 } from "../hooks/usePortalIdentity";
+import { useTenant } from "../contexts/TenantContext";
+import MissingTenantPage from "./MissingTenantPage";
 
 export default function ManagementRoute(){
     const location=
         useLocation();
+
+    const {
+        tenant,
+        loading: tenantLoading,
+    } = useTenant();
 
     const {
         identity,
@@ -26,7 +33,12 @@ export default function ManagementRoute(){
         refetch,
     }=usePortalIdentity();
 
+    if (!tenantLoading && !tenant) {
+        return <MissingTenantPage />;
+    }
+
     if(
+        tenantLoading ||
         isLoading ||
         (
             isFetching &&

@@ -28,7 +28,12 @@ class UpdateEmpresaRequest extends FormRequest
             'tenant_id' => ['prohibited'],
 
             'privacidade_contacto_email' => ['nullable', 'email', 'max:190'],
-            'privacidade_contacto_telefone' => ['nullable', 'string', 'max:30'],
+            'privacidade_contacto_telefone' => [
+                'nullable',
+                'string',
+                'max:20',
+                new InternationalPhone,
+            ],
             'privacidade_epd_nome' => ['nullable', 'string', 'max:255'],
             'privacidade_epd_email' => ['nullable', 'email', 'max:190'],
             'privacidade_destinatarios' => ['nullable', 'string', 'max:3000'],
@@ -196,6 +201,13 @@ class UpdateEmpresaRequest extends FormRequest
                 PortugueseDataNormalizer::email(
                     $this->input('email')
                 );
+        }
+
+        if ($this->has('privacidade_contacto_telefone')) {
+            $data['privacidade_contacto_telefone'] =
+                PhoneNormalizer::toE164(
+                    $this->input('privacidade_contacto_telefone')
+                ) ?? $this->input('privacidade_contacto_telefone');
         }
 
         if ($this->has('telemovel')) {

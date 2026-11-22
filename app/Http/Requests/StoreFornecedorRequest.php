@@ -2,6 +2,8 @@
 
 namespace App\Http\Requests;
 
+use App\Rules\InternationalPhone;
+use App\Support\PhoneNormalizer;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -10,6 +12,19 @@ class StoreFornecedorRequest extends FormRequest
     public function authorize(): bool
     {
         return true;
+    }
+
+    protected function prepareForValidation(): void
+    {
+        if ($this->has('telemovel')) {
+            $original = $this->input('telemovel');
+
+            $this->merge([
+                'telemovel' =>
+                    PhoneNormalizer::toE164($original)
+                    ?? $original,
+            ]);
+        }
     }
 
     public function rules(): array
@@ -45,7 +60,8 @@ class StoreFornecedorRequest extends FormRequest
             'telemovel'=>[
                 'nullable',
                 'string',
-                'max:50',
+                'max:20',
+                new InternationalPhone,
             ],
 
             'morada'=>[

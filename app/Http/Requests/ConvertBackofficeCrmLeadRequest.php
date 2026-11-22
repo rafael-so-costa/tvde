@@ -2,6 +2,8 @@
 
 namespace App\Http\Requests;
 
+use App\Rules\InternationalPhone;
+use App\Support\PhoneNormalizer;
 use Illuminate\Foundation\Http\FormRequest;
 
 class ConvertBackofficeCrmLeadRequest extends FormRequest
@@ -22,6 +24,14 @@ class ConvertBackofficeCrmLeadRequest extends FormRequest
                         )
                     )
                 ),
+            ]);
+        }
+
+        if ($this->has('phone')) {
+            $this->merge([
+                'phone' => PhoneNormalizer::toE164(
+                    $this->input('phone')
+                ) ?? $this->input('phone'),
             ]);
         }
     }
@@ -58,7 +68,8 @@ class ConvertBackofficeCrmLeadRequest extends FormRequest
             'phone' => [
                 'nullable',
                 'string',
-                'max:30',
+                'max:20',
+                new InternationalPhone,
             ],
 
             'trial_days' => [

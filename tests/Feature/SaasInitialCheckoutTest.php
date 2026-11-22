@@ -26,14 +26,14 @@ function saasInitialCheckoutRegister($test): Tenant
         'password' => 'SenhaTeste123',
         'password_confirmation' => 'SenhaTeste123',
         'company_name' => 'Frota Checkout Lda',
-        'company_nif' => '500123456',
+        'company_nif' => '500123454',
         'company_email' => 'geral@checkout.test',
         'company_phone' => '+351 210 000 000',
         'terms' => true,
     ])->assertRedirect('/onboarding');
 
     return Tenant::query()
-        ->where('nif', '500123456')
+        ->where('nif', '500123454')
         ->firstOrFail();
 }
 
@@ -246,4 +246,54 @@ test('5c2d subscricao ativa nao permite novo checkout inicial', function () {
         ->assertUnprocessable();
 
     expect(BillingCharge::count())->toBe(0);
+});
+
+test('5c2w catalogo omite planos sem preco mensal', function () {
+    saasInitialCheckoutRegister($this);
+
+    $this->withHeaders(saasInitialCheckoutHeaders())
+        ->getJson('/api/saas/checkout')
+        ->assertOk()
+        ->assertJsonCount(0, 'data.plans');
+});
+
+test('5c2w plano mensal sem anual nao permite contratacao anual', function () {
+    $plan = SaasPlan::query()
+        ->where('codigo', 'starter')
+        ->firstOrFail();
+
+    $plan->price_monthly = '19.90';
+    $plan->price_yearly = null;
+    $plan->save();
+
+    saasInitialCheckoutRegister($this);
+
+    $this->withHeaders(saasInitialCheckoutHeaders())
+        ->getJson('/api/saas/checkout')
+        ->assertOk()
+        ->assertJsonPath('data.plans.0.prices.monthly', '19.90')
+        ->assertJsonPath('data.plans.0.prices.yearly', null);
+
+    $this->withHeaders(saasInitialCheckoutHeaders())
+        ->postJson('/api/saas/checkout', [
+            'plan_code' => 'starter',
+            'billing_cycle' => 'yearly',
+        ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('plan_code');
+
+    expect(BillingCharge::count())->toBe(0);
+});
+
+test('5c2w anual configurado continua disponivel', function () {
+    saasInitialCheckoutPrice();
+    saasInitialCheckoutRegister($this);
+
+    $this->withHeaders(saasInitialCheckoutHeaders())
+        ->postJson('/api/saas/checkout', [
+            'plan_code' => 'starter',
+            'billing_cycle' => 'yearly',
+        ])
+        ->assertCreated()
+        ->assertJsonPath('data.total', '199.90');
 });

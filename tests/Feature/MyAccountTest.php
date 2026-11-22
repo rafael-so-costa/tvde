@@ -232,7 +232,7 @@ test(
                         'Novo Nome',
 
                     'telefone'=>
-                        '920000000',
+                        '+351920000000',
 
                     'timezone'=>
                         'Europe/Madrid',
@@ -248,7 +248,7 @@ test(
             )
             ->assertJsonPath(
                 'data.profile.telefone',
-                '920000000'
+                '+351920000000'
             )
             ->assertJsonPath(
                 'data.profile.timezone',
@@ -268,7 +268,7 @@ test(
                     $user->id,
 
                 'telefone'=>
-                    '920000000',
+                    '+351920000000',
 
                 'timezone'=>
                     'Europe/Madrid',
@@ -630,3 +630,37 @@ test(
         );
     }
 );
+
+test('5c2y3 minha conta rejeita telefone invalido', function () {
+    $user = criarMinhaContaUser('invalid-phone@frotapro.test');
+
+    loginMinhaConta($this, $user);
+
+    $this->withHeaders(minhaContaHeaders())
+        ->patchJson('/api/minha-conta', [
+            'telefone' => '+351123',
+        ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('telefone');
+});
+
+test('5c2y3 minha conta normaliza telefone portugues', function () {
+    $user = criarMinhaContaUser('valid-phone@frotapro.test');
+
+    loginMinhaConta($this, $user);
+
+    $this->withHeaders(minhaContaHeaders())
+        ->patchJson('/api/minha-conta', [
+            'telefone' => '912 345 678',
+        ])
+        ->assertOk()
+        ->assertJsonPath(
+            'data.profile.telefone',
+            '+351912345678'
+        );
+
+    $this->assertDatabaseHas('profiles', [
+        'user_id' => $user->id,
+        'telefone' => '+351912345678',
+    ]);
+});

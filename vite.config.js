@@ -13,6 +13,7 @@ export default defineConfig({
                 "resources/js/main.tsx",
                 "resources/js/public-ads-marketplace.ts",
                 "resources/js/public-analytics.ts",
+                "resources/js/public-register.ts",
             ],
             refresh:true,
             fonts:[

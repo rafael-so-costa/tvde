@@ -5,6 +5,7 @@
 @section('description','Comece a configurar a sua empresa TVDE no FrotaPRO.')
 
 @section('content')
+@vite('resources/js/public-register.ts')
 @php
 $companyErrors = $errors->hasAny([
 'company_name',
@@ -140,6 +141,12 @@ $initialStep = $legalErrors
                 </div>
 
 
+                <p class="mb-4 text-sm text-slate-500">
+                    Os campos assinalados com
+                    <span class="font-bold text-red-600">*</span>
+                    são obrigatórios.
+                </p>
+
                 <form
                     id="saas-register-form"
                     method="POST"
@@ -166,7 +173,7 @@ $initialStep = $legalErrors
 
                                 <label for="name" class="mb-2 block text-sm font-medium text-slate-700">
                                     Nome completo
-                                </label>
+                                 <span class="text-red-600" aria-hidden="true">*</span></label>
 
                                 <input
                                     id="name"
@@ -186,7 +193,7 @@ $initialStep = $legalErrors
 
                                 <label for="email" class="mb-2 block text-sm font-medium text-slate-700">
                                     E-mail profissional
-                                </label>
+                                 <span class="text-red-600" aria-hidden="true">*</span></label>
 
                                 <input
                                     id="email"
@@ -206,7 +213,7 @@ $initialStep = $legalErrors
 
                                 <label for="phone" class="mb-2 block text-sm font-medium text-slate-700">
                                     Telefone
-                                </label>
+                                 <span class="text-red-600" aria-hidden="true">*</span></label>
 
                                 <input
                                     id="phone"
@@ -228,7 +235,7 @@ $initialStep = $legalErrors
 
                                     <label for="password" class="mb-2 block text-sm font-medium text-slate-700">
                                         Palavra-passe
-                                    </label>
+                                     <span class="text-red-600" aria-hidden="true">*</span></label>
 
                                     <input
                                         id="password"
@@ -252,7 +259,7 @@ $initialStep = $legalErrors
 
                                     <label for="password_confirmation" class="mb-2 block text-sm font-medium text-slate-700">
                                         Confirmar
-                                    </label>
+                                     <span class="text-red-600" aria-hidden="true">*</span></label>
 
                                     <input
                                         id="password_confirmation"
@@ -304,7 +311,7 @@ $initialStep = $legalErrors
 
                                 <label for="company_name" class="mb-2 block text-sm font-medium text-slate-700">
                                     Nome da empresa
-                                </label>
+                                 <span class="text-red-600" aria-hidden="true">*</span></label>
 
                                 <input
                                     id="company_name"
@@ -323,7 +330,7 @@ $initialStep = $legalErrors
 
                                 <label for="company_nif" class="mb-2 block text-sm font-medium text-slate-700">
                                     NIF
-                                </label>
+                                 <span class="text-red-600" aria-hidden="true">*</span></label>
 
                                 <input
                                     id="company_nif"
@@ -502,6 +509,7 @@ $initialStep = $legalErrors
                                 <a href="{{ route('site.legal.terms') }}" target="_blank" class="font-semibold text-indigo-600 hover:text-indigo-700">Termos de Utilização</a>
                                 e declaro ter tomado conhecimento da
                                 <a href="{{ route('site.legal.privacy') }}" target="_blank" class="font-semibold text-indigo-600 hover:text-indigo-700">Política de Privacidade</a>.
+                                <span class="font-bold text-red-600" aria-hidden="true">*</span>
                             </span>
                         </label>
                         <div class="mt-6 grid gap-3 sm:grid-cols-2">

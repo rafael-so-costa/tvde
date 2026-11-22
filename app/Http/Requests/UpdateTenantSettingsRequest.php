@@ -2,6 +2,8 @@
 
 namespace App\Http\Requests;
 
+use App\Rules\InternationalPhone;
+use App\Support\PhoneNormalizer;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -10,6 +12,17 @@ class UpdateTenantSettingsRequest extends FormRequest
     public function authorize(): bool
     {
         return true;
+    }
+
+    protected function prepareForValidation(): void
+    {
+        if ($this->has('telefone')) {
+            $this->merge([
+                'telefone' => PhoneNormalizer::toE164(
+                    $this->input('telefone')
+                ) ?? $this->input('telefone'),
+            ]);
+        }
     }
 
     public function rules(): array
@@ -35,7 +48,8 @@ class UpdateTenantSettingsRequest extends FormRequest
                 'sometimes',
                 'nullable',
                 'string',
-                'max:30',
+                'max:20',
+                new InternationalPhone,
             ],
 
             'general'=>[

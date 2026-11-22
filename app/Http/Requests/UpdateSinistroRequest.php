@@ -2,6 +2,8 @@
 
 namespace App\Http\Requests;
 
+use App\Rules\InternationalPhone;
+use App\Support\PhoneNormalizer;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -10,6 +12,19 @@ class UpdateSinistroRequest extends FormRequest
     public function authorize(): bool
     {
         return true;
+    }
+
+    protected function prepareForValidation(): void
+    {
+        if ($this->has('telemovel_testemunha')) {
+            $original = $this->input('telemovel_testemunha');
+
+            $this->merge([
+                'telemovel_testemunha' =>
+                    PhoneNormalizer::toE164($original)
+                    ?? $original,
+            ]);
+        }
     }
 
     public function rules(): array
@@ -114,7 +129,8 @@ class UpdateSinistroRequest extends FormRequest
                 'sometimes',
                 'nullable',
                 'string',
-                'max:50',
+                'max:20',
+                new InternationalPhone,
             ],
         ];
     }

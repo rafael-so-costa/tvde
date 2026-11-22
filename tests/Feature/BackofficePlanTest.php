@@ -90,6 +90,12 @@ function backofficePlanPayload(
 
         'ordem' => 20,
 
+        // Preco mensal obrigatorio para criar e editar.
+        'price_monthly' => '19.90',
+
+        // A contratacao anual e opcional.
+        'price_yearly' => null,
+
         'limits' => [
             'empresas' => 3,
             'veiculos' => 50,

@@ -51,7 +51,7 @@ function createSaasRegistrationForOnboardingTest($test): void
             'password' => 'SenhaTeste123',
             'password_confirmation' => 'SenhaTeste123',
             'company_name' => 'Frota Lisboa Lda',
-            'company_nif' => '500123456',
+            'company_nif' => '500123454',
             'company_email' => 'geral@frotalisboa.pt',
             'company_phone' => '+351 210 000 000',
             'terms' => true,
@@ -94,7 +94,7 @@ test('concluir onboarding atualiza empresa tenant e estado', function () {
         ->assertJsonPath('data.empresa.status_cadastro', 'ativo');
 
     $tenant = Tenant::query()
-        ->where('nif', '500123456')
+        ->where('nif', '500123454')
         ->firstOrFail();
 
     $empresa = Empresa::query()
@@ -143,7 +143,7 @@ test('onboarding invalido não é concluído', function () {
         ->assertUnprocessable();
 
     $tenant = Tenant::query()
-        ->where('nif', '500123456')
+        ->where('nif', '500123454')
         ->firstOrFail();
 
     expect(
@@ -176,4 +176,50 @@ test('tenant antigo sem flag não recebe onboarding obrigatório', function () {
             false
         )
     )->toBeFalse();
+});
+
+test('5c2y3 onboarding rejeita telefone invalido', function () {
+    createSaasRegistrationForOnboardingTest($this);
+
+    $payload = saasOnboardingTestPayload();
+    $payload['company_phone'] = '+351123';
+
+    $this->withHeaders(saasOnboardingTestHeaders())
+        ->patchJson('/api/onboarding', $payload)
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('company_phone');
+
+    $tenant = Tenant::query()
+        ->where('nif', '500123454')
+        ->firstOrFail();
+
+    expect(
+        data_get(
+            $tenant->fresh()->settings,
+            'onboarding.required'
+        )
+    )->toBeTrue();
+});
+
+test('5c2y3 onboarding normaliza telefone da empresa', function () {
+    createSaasRegistrationForOnboardingTest($this);
+
+    $payload = saasOnboardingTestPayload();
+    $payload['company_phone'] = '213 456 789';
+
+    $this->withHeaders(saasOnboardingTestHeaders())
+        ->patchJson('/api/onboarding', $payload)
+        ->assertOk()
+        ->assertJsonPath('data.required', false);
+
+    $tenant = Tenant::query()
+        ->where('nif', '500123454')
+        ->firstOrFail();
+
+    $empresa = Empresa::query()
+        ->where('tenant_id', $tenant->id)
+        ->firstOrFail();
+
+    expect($tenant->telefone)->toBe('+351213456789');
+    expect($empresa->telemovel)->toBe('+351213456789');
 });

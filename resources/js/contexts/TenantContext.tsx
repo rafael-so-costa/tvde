@@ -8,6 +8,7 @@ import {
 import {
     useQueryClient,
 } from '@tanstack/react-query';
+import axios from 'axios';
 import api from '../lib/api';
 import type {
     Tenant,
@@ -20,6 +21,7 @@ interface TenantContextValue {
     tenants: Tenant[];
     tenant: Tenant | null;
     loading: boolean;
+    error: string | null;
     selectTenant: (
         tenantId: string
     ) => Promise<void>;
@@ -53,51 +55,61 @@ export function TenantProvider({
     const [loading, setLoading] =
         useState(true);
 
+    const [error, setError] = useState<string | null>(null);
+
     async function refreshTenant(): Promise<void> {
         if (!user) {
             setTenants([]);
             setTenant(null);
+            setError(null);
             setLoading(false);
-
             return;
         }
 
         setLoading(true);
+        setError(null);
 
         try {
-            const optionsResponse =
-                await api.get(
-                    '/api/tenant-options'
-                );
+            const response = await api.get(
+                "/api/tenant-options"
+            );
 
             const options: Tenant[] =
-                optionsResponse.data.data ?? [];
+                response.data.data ?? [];
 
             setTenants(options);
 
             try {
-                const contextResponse =
-                    await api.get(
-                        '/api/tenant-context'
-                    );
+                const context = await api.get(
+                    "/api/tenant-context"
+                );
 
                 const tenantId: string | null =
-                    contextResponse.data
-                        .tenant_id ?? null;
+                    context.data.tenant_id ?? null;
 
                 setTenant(
                     options.find(
-                        (item) =>
-                            item.id ===
-                            tenantId
+                        item => item.id === tenantId
                     ) ?? null
                 );
-            } catch {
+            } catch (exception) {
                 setTenant(null);
+
+                if (
+                    !axios.isAxiosError(exception) ||
+                    exception.response?.status !== 403
+                ) {
+                    setError(
+                        "Não foi possível validar a organização selecionada."
+                    );
+                }
             }
         } catch {
             setTenants([]);
             setTenant(null);
+            setError(
+                "Não foi possível consultar as organizações associadas."
+            );
         } finally {
             setLoading(false);
         }
@@ -150,6 +162,7 @@ export function TenantProvider({
                 tenants,
                 tenant,
                 loading,
+                error,
                 selectTenant,
                 clearTenant,
                 refreshTenant,

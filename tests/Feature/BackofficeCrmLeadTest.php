@@ -190,3 +190,82 @@ test('super admin lista e filtra leads por prioridade', function () {
             CrmLead::PRIORITY_URGENT
         );
 });
+
+test('5c2y4 crm normaliza NIF e telefone internacional', function () {
+    $admin = crmLeadAdmin();
+    crmLeadLogin($this, $admin);
+
+    $this->withHeaders(crmLeadHeaders())
+        ->postJson('/api/backoffice/crm/leads', [
+            'company_name' => 'Empresa Internacional',
+            'nif' => 'PT 509 442 013',
+            'phone' => '00351 912 345 678',
+            'source' => CrmLead::SOURCE_MANUAL,
+            'priority' => CrmLead::PRIORITY_NORMAL,
+        ])
+        ->assertCreated()
+        ->assertJsonPath('data.nif', '509442013')
+        ->assertJsonPath('data.phone', '+351912345678');
+
+    $this->assertDatabaseHas('crm_leads', [
+        'nif' => '509442013',
+        'phone' => '+351912345678',
+    ]);
+});
+
+test('5c2y4 crm rejeita NIF e telefone invalidos', function () {
+    $admin = crmLeadAdmin();
+    crmLeadLogin($this, $admin);
+
+    $this->withHeaders(crmLeadHeaders())
+        ->postJson('/api/backoffice/crm/leads', [
+            'company_name' => 'Empresa Invalida',
+            'nif' => '509442011',
+            'phone' => '+351123',
+            'source' => CrmLead::SOURCE_MANUAL,
+            'priority' => CrmLead::PRIORITY_NORMAL,
+        ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors([
+            'nif',
+            'phone',
+        ]);
+
+    $this->assertDatabaseMissing('crm_leads', [
+        'company_name' => 'Empresa Invalida',
+    ]);
+});
+
+test('5c2y4 crm valida telefone tambem na edicao', function () {
+    $admin = crmLeadAdmin();
+    crmLeadLogin($this, $admin);
+
+    $created = $this->withHeaders(crmLeadHeaders())
+        ->postJson('/api/backoffice/crm/leads', [
+            'company_name' => 'Empresa Editavel',
+            'source' => CrmLead::SOURCE_MANUAL,
+            'priority' => CrmLead::PRIORITY_NORMAL,
+        ])
+        ->assertCreated();
+
+    $id = $created->json('data.id');
+
+    $this->withHeaders(crmLeadHeaders())
+        ->patchJson("/api/backoffice/crm/leads/{$id}", [
+            'phone' => '+34 612 345 678',
+        ])
+        ->assertOk()
+        ->assertJsonPath('data.phone', '+34612345678');
+
+    $this->withHeaders(crmLeadHeaders())
+        ->patchJson("/api/backoffice/crm/leads/{$id}", [
+            'phone' => '+351123',
+        ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('phone');
+
+    $this->assertDatabaseHas('crm_leads', [
+        'id' => $id,
+        'phone' => '+34612345678',
+    ]);
+});

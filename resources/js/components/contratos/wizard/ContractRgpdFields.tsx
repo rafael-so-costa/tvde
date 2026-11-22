@@ -187,6 +187,41 @@ export function rgpdSigner(
     return { nome: "", email: "" };
 }
 
+export function isValidRgpdExternalContact(
+    value: string,
+): boolean {
+    const contact = value.trim();
+
+    if (!contact) return false;
+
+    if (
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact)
+    ) {
+        return true;
+    }
+
+    let phone = contact.replace(/[\s().-]+/g, "");
+
+    if (/^[2-9]\d{8}$/.test(phone)) {
+        phone = `+351${phone}`;
+    } else if (phone.startsWith("00")) {
+        phone = `+${phone.slice(2)}`;
+    }
+
+    if (!/^\+[1-9]\d{7,14}$/.test(phone)) {
+        return false;
+    }
+
+    if (
+        phone.startsWith("+351") &&
+        !/^\+351[2-9]\d{8}$/.test(phone)
+    ) {
+        return false;
+    }
+
+    return true;
+}
+
 export function validateRgpdFields(
     type: TipoContrato,
     form: ContractWizardForm,
@@ -226,6 +261,14 @@ export function validateRgpdFields(
             ["RGPD_OUTRO_CONTACTO", "contacto"],
         ]) {
             if (!String(fields[key] ?? "").trim()) return `Informe o ${label} do titular externo.`;
+        }
+
+        const externalContact = String(
+            fields.RGPD_OUTRO_CONTACTO ?? ""
+        ).trim();
+
+        if (!isValidRgpdExternalContact(externalContact)) {
+            return "Informe um e-mail ou telefone válido do titular externo.";
         }
     }
     for (const decision of rgpdDecisionsForType(type)) {

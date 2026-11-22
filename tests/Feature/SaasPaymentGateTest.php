@@ -27,14 +27,14 @@ function saasPaymentGateRegister($test): Tenant
         'password' => 'SenhaTeste123',
         'password_confirmation' => 'SenhaTeste123',
         'company_name' => 'Empresa Checkout Lda',
-        'company_nif' => '500123456',
+        'company_nif' => '500123454',
         'company_email' => 'geral@checkout.test',
         'company_phone' => '+351 210 000 000',
         'terms' => true,
     ])->assertRedirect('/onboarding');
 
     return Tenant::query()
-        ->where('nif', '500123456')
+        ->where('nif', '500123454')
         ->firstOrFail();
 }
 
@@ -227,4 +227,50 @@ test('5c2c periodo expirado bloqueia mesmo com pagamento anterior', function () 
     $this->withHeaders(saasPaymentGateHeaders())
         ->getJson('/api/empresas')
         ->assertStatus(402);
+});
+
+test('5c2u3 registo recupera tenant antes do pagamento', function () {
+    // O registo cria o utilizador, a empresa,
+    // a associacao e a sessao autenticada.
+
+    $tenant = saasPaymentGateRegister($this);
+
+    // A empresa recem-criada deve estar disponivel
+    // e a sessao deve manter o tenant selecionado.
+
+    $this->withHeaders(saasPaymentGateHeaders())
+        ->getJson('/api/tenant-options')
+        ->assertOk()
+        ->assertSessionHas('tenant_id', $tenant->id)
+        ->assertJsonPath('data.0.id', $tenant->id);
+
+    // Consultar o contexto nao pode exigir
+    // o pagamento que ainda sera contratado.
+
+    $this->withHeaders(saasPaymentGateHeaders())
+        ->getJson('/api/tenant-context')
+        ->assertOk()
+        ->assertJsonPath('tenant_id', $tenant->id)
+        ->assertJsonPath('has_tenant', true);
+
+    // O sistema deve reconhecer o estado inicial
+    // e permitir consultar o checkout.
+
+    $this->withHeaders(saasPaymentGateHeaders())
+        ->getJson('/api/saas/renovacao')
+        ->assertOk()
+        ->assertJsonPath('data.mode', 'initial')
+        ->assertJsonPath('data.needs_payment', true)
+        ->assertJsonPath('data.can_manage', true);
+
+    // A recuperacao da empresa nao pode desbloquear
+    // funcionalidades comerciais antes do pagamento.
+
+    $this->withHeaders(saasPaymentGateHeaders())
+        ->getJson('/api/empresas')
+        ->assertStatus(402)
+        ->assertJsonPath(
+            'code',
+            'SAAS_PAYMENT_REQUIRED'
+        );
 });

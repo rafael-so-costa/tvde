@@ -23,6 +23,7 @@ import {
 } from "@tanstack/react-query";
 import axios from "axios";
 import api from "../lib/api";
+import InternationalPhoneInput from "../components/InternationalPhoneInput";
 import {useAuth} from "../contexts/AuthContext";
 
 interface AccountData {
@@ -500,22 +501,11 @@ export default function MyAccountPage(){
                                 Telefone
                             </label>
 
-                            <input
-                                value={
-                                    telefone
-                                }
-                                onChange={
-                                    event=>
-                                        setTelefone(
-                                            event
-                                                .target
-                                                .value
-                                        )
-                                }
-                                maxLength={
-                                    30
-                                }
-                                className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10"
+                            <InternationalPhoneInput
+                                id="minha-conta-telefone"
+                                value={telefone}
+                                onChange={setTelefone}
+                                className="h-11 rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10"
                             />
                         </div>
 

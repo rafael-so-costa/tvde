@@ -8,6 +8,18 @@ import { useTenant } from "../contexts/TenantContext";
 type Plan = {
     codigo: string;
     nome: string;
+    descricao: string | null;
+    limits: {
+        empresas: number | null;
+        veiculos: number | null;
+        motoristas: number | null;
+        utilizadores: number | null;
+    };
+    features: {
+        multi_company: boolean;
+        integracoes: boolean;
+        relatorios_avancados: boolean;
+    };
     prices: {
         monthly: string | null;
         yearly: string | null;
@@ -54,6 +66,18 @@ function money(value: string | null | undefined) {
     }).format(Number(value));
 }
 
+function hasPrice(value: string | null | undefined): boolean {
+    if (value == null || value === "") return false;
+
+    const amount = Number(value);
+
+    return Number.isFinite(amount) && amount > 0;
+}
+
+function limitText(value: number | null): string {
+    return value === null ? "Sem limite" : String(value);
+}
+
 function date(value: string | null | undefined) {
     if (!value) return "—";
 
@@ -98,24 +122,36 @@ export default function SaasRenewalPage() {
     });
 
     const data = query.data;
-    const selectedPlanCode =
-        planCode || data?.subscription?.plan_code ||
-        data?.plans?.[0]?.codigo || "";
 
-    const selectedPlan = data?.plans.find(
-        item => item.codigo === selectedPlanCode
+    const selectedPlan =
+        data?.plans.find(item => item.codigo === planCode) ??
+        data?.plans.find(
+            item => item.codigo === data.subscription?.plan_code
+        ) ??
+        data?.plans[0];
+
+    const selectedPlanCode = selectedPlan?.codigo ?? "";
+
+    const annualAvailable = hasPrice(
+        selectedPlan?.prices.yearly
     );
 
-    const selectedPrice = billingCycle === "yearly"
-        ? selectedPlan?.prices.yearly
-        : selectedPlan?.prices.monthly;
+    const selectedBillingCycle =
+        billingCycle === "yearly" && annualAvailable
+            ? "yearly"
+            : "monthly";
+
+    const selectedPrice =
+        selectedBillingCycle === "yearly"
+            ? selectedPlan?.prices.yearly
+            : selectedPlan?.prices.monthly;
 
     const mutation = useMutation({
         mutationFn: async () => {
             if (data?.mode === "initial" && !data?.charge) {
                 await api.post("/api/saas/checkout", {
                     plan_code: selectedPlanCode,
-                    billing_cycle: billingCycle,
+                    billing_cycle: selectedBillingCycle,
                 });
             }
 
@@ -128,7 +164,7 @@ export default function SaasRenewalPage() {
         },
     });
 
-    if (query.isLoading || !data) {
+    if (query.isLoading) {
         return (
             <div className="min-h-screen flex items-center justify-center bg-slate-50">
                 <LoaderCircle className="h-8 w-8 animate-spin text-indigo-600" />
@@ -136,7 +172,7 @@ export default function SaasRenewalPage() {
         );
     }
 
-    if (query.isError) {
+    if (query.isError || !data) {
         return (
             <div className="min-h-screen flex items-center justify-center p-6">
                 <button onClick={() => query.refetch()} className="rounded-xl bg-indigo-600 px-5 py-3 text-white">
@@ -183,7 +219,10 @@ export default function SaasRenewalPage() {
                                 Plano
                                 <select
                                     value={selectedPlanCode}
-                                    onChange={e => setPlanCode(e.target.value)}
+                                    onChange={e => {
+                                        setPlanCode(e.target.value);
+                                        setBillingCycle("monthly");
+                                    }}
                                     className="mt-2 w-full rounded-xl border border-slate-300 px-3 py-3"
                                 >
                                     {data.plans.map(plan => (
@@ -196,12 +235,19 @@ export default function SaasRenewalPage() {
                             <label className="block text-sm font-medium text-slate-700">
                                 Periodicidade
                                 <select
-                                    value={billingCycle}
+                                    value={selectedBillingCycle}
                                     onChange={e => setBillingCycle(e.target.value)}
                                     className="mt-2 w-full rounded-xl border border-slate-300 px-3 py-3"
                                 >
                                     <option value="monthly">Mensal</option>
-                                    <option value="yearly">Anual</option>
+                                    <option
+                                        value="yearly"
+                                        disabled={!annualAvailable}
+                                    >
+                                        {annualAvailable
+                                            ? "Anual"
+                                            : "Anual — indisponível neste plano"}
+                                    </option>
                                 </select>
                             </label>
                         </div>
@@ -226,6 +272,70 @@ export default function SaasRenewalPage() {
                                 </dd>
                             </div>
                         </dl>
+                    )}
+
+                    {isInitial && !data.charge && !selectedPlan && (
+                        <p
+                            role="alert"
+                            className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"
+                        >
+                            Não existem planos com preço mensal configurado.
+                            Contacte a administração do FrotaPro.
+                        </p>
+                    )}
+
+                    {isInitial && selectedPlan && (
+                        <div className="mt-6 rounded-2xl border border-slate-200 p-5">
+                            <h3 className="text-base font-bold text-slate-900">
+                                O que inclui o plano {selectedPlan.nome}
+                            </h3>
+
+                            <p className="mt-2 text-sm leading-6 text-slate-600">
+                                {selectedPlan.descricao ||
+                                    "Consulte os limites e funcionalidades incluídos."}
+                            </p>
+
+                            <h4 className="mt-5 text-sm font-bold text-slate-800">
+                                Limites do plano
+                            </h4>
+
+                            <ul className="mt-3 grid gap-2 text-sm text-slate-700 sm:grid-cols-2">
+                                <li>
+                                    Empresas: {limitText(selectedPlan.limits.empresas)}
+                                </li>
+                                <li>
+                                    Veículos: {limitText(selectedPlan.limits.veiculos)}
+                                </li>
+                                <li>
+                                    Motoristas: {limitText(selectedPlan.limits.motoristas)}
+                                </li>
+                                <li>
+                                    Utilizadores: {limitText(selectedPlan.limits.utilizadores)}
+                                </li>
+                            </ul>
+
+                            <h4 className="mt-5 text-sm font-bold text-slate-800">
+                                Funcionalidades
+                            </h4>
+
+                            <ul className="mt-3 space-y-2 text-sm text-slate-700">
+                                <li>
+                                    Multiempresa: {selectedPlan.features.multi_company
+                                        ? "Incluído"
+                                        : "Não incluído"}
+                                </li>
+                                <li>
+                                    Integrações externas: {selectedPlan.features.integracoes
+                                        ? "Incluído"
+                                        : "Não incluído"}
+                                </li>
+                                <li>
+                                    Relatórios avançados: {selectedPlan.features.relatorios_avancados
+                                        ? "Incluído"
+                                        : "Não incluído"}
+                                </li>
+                            </ul>
+                        </div>
                     )}
 
                     <div className="mt-6 rounded-2xl bg-slate-50 p-5">

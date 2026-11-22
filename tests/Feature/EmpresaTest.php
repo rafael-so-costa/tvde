@@ -1423,3 +1423,149 @@ test('upload do logotipo rejeita ficheiros que nao sao imagens', function () {
         $empresa->fresh()->getRawOriginal('logo_url')
     )->toBeNull();
 });
+
+test('5c2y5 empresa normaliza contacto RGPD', function () {
+    $tenant = criarTenantEmpresa(
+        'Tenant Contacto RGPD',
+        'tenant-contacto-rgpd-5c2y5'
+    );
+
+    $user = criarUsuarioEmpresa(
+        'rgpd.phone@frotapro.test',
+        $tenant,
+        'configurar'
+    );
+
+    autenticarUsuarioEmpresa($this, $user);
+
+    $created = $this
+        ->withHeaders(empresaSpaHeaders())
+        ->postJson('/api/empresas', [
+            'nome_empresa' => 'Empresa RGPD Teste',
+            'nif' => '501234560',
+            'privacidade_contacto_telefone' =>
+                '00351 213 456 789',
+        ])
+        ->assertCreated()
+        ->assertJsonPath(
+            'data.privacidade_contacto_telefone',
+            '+351213456789'
+        );
+
+    $id = $created->json('data.id');
+
+    $this->assertDatabaseHas('empresas', [
+        'id' => $id,
+        'tenant_id' => $tenant->id,
+        'privacidade_contacto_telefone' =>
+            '+351213456789',
+    ]);
+
+    $this
+        ->withHeaders(empresaSpaHeaders())
+        ->patchJson("/api/empresas/{$id}", [
+            'privacidade_contacto_telefone' =>
+                '+34 612 345 678',
+        ])
+        ->assertOk()
+        ->assertJsonPath(
+            'data.privacidade_contacto_telefone',
+            '+34612345678'
+        );
+
+    $this->assertDatabaseHas('empresas', [
+        'id' => $id,
+        'privacidade_contacto_telefone' =>
+            '+34612345678',
+    ]);
+});
+
+test('5c2y5 empresa rejeita contacto RGPD invalido', function () {
+    $tenant = criarTenantEmpresa(
+        'Tenant RGPD Invalido',
+        'tenant-rgpd-invalido-5c2y5'
+    );
+
+    $user = criarUsuarioEmpresa(
+        'rgpd.invalid@frotapro.test',
+        $tenant,
+        'configurar'
+    );
+
+    autenticarUsuarioEmpresa($this, $user);
+
+    $this
+        ->withHeaders(empresaSpaHeaders())
+        ->postJson('/api/empresas', [
+            'nome_empresa' => 'Empresa Rejeitada',
+            'nif' => '501234560',
+            'privacidade_contacto_telefone' => '+351123',
+        ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(
+            'privacidade_contacto_telefone'
+        );
+
+    $this->assertDatabaseMissing('empresas', [
+        'nome_empresa' => 'Empresa Rejeitada',
+    ]);
+
+    $created = $this
+        ->withHeaders(empresaSpaHeaders())
+        ->postJson('/api/empresas', [
+            'nome_empresa' => 'Empresa Valida',
+            'nif' => '501234560',
+            'privacidade_contacto_telefone' =>
+                '+351213456789',
+        ])
+        ->assertCreated();
+
+    $id = $created->json('data.id');
+
+    $this
+        ->withHeaders(empresaSpaHeaders())
+        ->patchJson("/api/empresas/{$id}", [
+            'privacidade_contacto_telefone' => '+351123',
+        ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(
+            'privacidade_contacto_telefone'
+        );
+
+    $this->assertDatabaseHas('empresas', [
+        'id' => $id,
+        'privacidade_contacto_telefone' =>
+            '+351213456789',
+    ]);
+});
+
+test('5c2y5 contacto RGPD opcional aceita null', function () {
+    $tenant = criarTenantEmpresa(
+        'Tenant RGPD Opcional',
+        'tenant-rgpd-opcional-5c2y5'
+    );
+
+    $user = criarUsuarioEmpresa(
+        'rgpd.optional@frotapro.test',
+        $tenant,
+        'configurar'
+    );
+
+    autenticarUsuarioEmpresa($this, $user);
+
+    $created = $this
+        ->withHeaders(empresaSpaHeaders())
+        ->postJson('/api/empresas', [
+            'nome_empresa' => 'Empresa Opcional',
+            'nif' => '501234560',
+            'privacidade_contacto_telefone' => null,
+        ])
+        ->assertCreated();
+
+    $id = $created->json('data.id');
+
+    $this->assertDatabaseHas('empresas', [
+        'id' => $id,
+        'privacidade_contacto_telefone' => null,
+    ]);
+});

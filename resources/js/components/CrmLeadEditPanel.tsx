@@ -13,6 +13,7 @@ import {
 } from "@tanstack/react-query";
 
 import api from "../lib/api";
+import InternationalPhoneInput from "./InternationalPhoneInput";
 
 import type {
     BackofficeCrmAssigneeListResponse,
@@ -333,15 +334,17 @@ export default function CrmLeadEditPanel({
                         }
                     />
 
-                    <Field
-                        label="Telefone"
-                        value={
-                            phone
-                        }
-                        onChange={
-                            setPhone
-                        }
-                    />
+                    <div>
+                        <label className={labelClass}>
+                            Telefone
+                        </label>
+                        <InternationalPhoneInput
+                            id="crm-lead-phone-edit"
+                            value={phone}
+                            onChange={setPhone}
+                            className={inputClass}
+                        />
+                    </div>
 
                     <Field
                         label="Website"

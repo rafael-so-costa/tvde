@@ -3,6 +3,10 @@
 namespace App\Http\Requests;
 
 use App\Models\CrmLead;
+use App\Rules\InternationalPhone;
+use App\Rules\PortugueseNif;
+use App\Support\PhoneNormalizer;
+use App\Support\PortugueseDataNormalizer;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -16,19 +20,18 @@ class UpdateBackofficeCrmLeadRequest extends FormRequest
     protected function prepareForValidation(): void
     {
         if ($this->has('nif')) {
-            $nif = preg_replace(
-                '/\D+/',
-                '',
-                (string) $this->input(
-                    'nif',
-                    ''
-                )
-            );
-
             $this->merge([
-                'nif' => $nif !== ''
-                    ? $nif
-                    : null,
+                'nif' => PortugueseDataNormalizer::nif(
+                    $this->input('nif')
+                ),
+            ]);
+        }
+
+        if ($this->has('phone')) {
+            $this->merge([
+                'phone' => PhoneNormalizer::toE164(
+                    $this->input('phone')
+                ) ?? $this->input('phone'),
             ]);
         }
     }
@@ -51,6 +54,7 @@ class UpdateBackofficeCrmLeadRequest extends FormRequest
                 'sometimes',
                 'nullable',
                 'digits:9',
+                new PortugueseNif,
                 Rule::unique(
                     'crm_leads',
                     'nif'
@@ -77,7 +81,8 @@ class UpdateBackofficeCrmLeadRequest extends FormRequest
                 'sometimes',
                 'nullable',
                 'string',
-                'max:50',
+                'max:20',
+                new InternationalPhone,
             ],
 
             'website' => [

@@ -17,6 +17,7 @@ import {
 import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
 import axios from "axios";
 import api from "../lib/api";
+import InternationalPhoneInput from "../components/InternationalPhoneInput";
 import {useTenant} from "../contexts/TenantContext";
 import {useCurrentPermissions} from "../hooks/useCurrentPermissions";
 import CustomFieldModal from "../components/settings/CustomFieldModal";
@@ -639,9 +640,10 @@ function GeneralTab({
                 </Field>
 
                 <Field label="Telefone">
-                    <input
+                    <InternationalPhoneInput
+                        id="configuracoes-telefone"
                         value={form.tenant.telefone??""}
-                        onChange={event=>onTenant("telefone",event.target.value)}
+                        onChange={value=>onTenant("telefone",value)}
                         disabled={disabled}
                         className={inputClass}
                     />

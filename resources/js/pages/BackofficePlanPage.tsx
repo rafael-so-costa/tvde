@@ -469,6 +469,11 @@ export default function BackofficePlanPage() {
                 }
                 className="space-y-6"
             >
+                <p className="text-sm text-slate-600">
+                    Os campos assinalados com
+                    <span className="mx-1 font-bold text-red-600">*</span>
+                    são de preenchimento obrigatório.
+                </p>
                 <section className="rounded-2xl border border-slate-200 bg-white">
                     <SectionHeader
                         title="Dados gerais"
@@ -478,6 +483,7 @@ export default function BackofficePlanPage() {
                     <div className="grid gap-5 p-5 sm:grid-cols-2">
                         <Field
                             label="Nome"
+                            required
                             error={validationError(
                                 saveMutation.error,
                                 "nome",
@@ -503,11 +509,13 @@ export default function BackofficePlanPage() {
                                 }
                                 className={inputClass}
                                 placeholder="Pro"
+                                required
                             />
                         </Field>
 
                         <Field
                             label="Código"
+                            required
                             hint={
                                 starter
                                     ? "O código Starter é protegido."
@@ -541,11 +549,13 @@ export default function BackofficePlanPage() {
                                 }
                                 className={`${inputClass} disabled:bg-slate-100 disabled:text-slate-500`}
                                 placeholder="pro"
+                                required
                             />
                         </Field>
 
                         <Field
                             label="Ordem"
+                            required
                             hint="Controla a posição do plano nas listagens."
                             error={validationError(
                                 saveMutation.error,
@@ -556,6 +566,7 @@ export default function BackofficePlanPage() {
                                 type="number"
                                 min="0"
                                 max="65535"
+                                required
                                 value={
                                     form.ordem
                                 }
@@ -651,6 +662,7 @@ export default function BackofficePlanPage() {
                         <div className="sm:col-span-2">
                             <Field
                                 label="Descrição"
+                                hint="Opcional. Aparece na página de contratação."
                                 error={validationError(
                                     saveMutation.error,
                                     "descricao",
@@ -689,12 +701,13 @@ export default function BackofficePlanPage() {
                                 <section className="rounded-2xl border border-slate-200 bg-white">
                     <SectionHeader
                         title="Preços comerciais"
-                        description="Defina o preço da subscrição mensal e anual, em euros. Um campo vazio impede a contratação dessa periodicidade."
+                        description="O preço mensal é obrigatório. O anual é opcional e só será oferecido quando estiver preenchido."
                     />
 
                     <div className="grid gap-5 p-5 sm:grid-cols-2">
                         <Field
                             label="Preço mensal (€)"
+                            required
                             hint="Montante cobrado por cada período mensal."
                             error={validationError(
                                 saveMutation.error,
@@ -716,12 +729,13 @@ export default function BackofficePlanPage() {
                                 }
                                 className={inputClass}
                                 placeholder="Introduza o preço mensal"
+                                required
                             />
                         </Field>
 
                         <Field
                             label="Preço anual (€)"
-                            hint="Montante cobrado por cada período anual."
+                            hint="Opcional. Sem preço, a contratação anual fica indisponível."
                             error={validationError(
                                 saveMutation.error,
                                 "price_yearly",
@@ -1001,17 +1015,32 @@ function Field({
     label,
     hint,
     error,
+    required,
     children,
 }: {
     label: string;
     hint?: string;
     error?: string;
+    required?: boolean;
     children: React.ReactNode;
 }) {
     return (
         <label className="block">
             <span className="text-sm font-semibold text-slate-700">
                 {label}
+                {required && (
+                    <>
+                        <span
+                            aria-hidden="true"
+                            className="ml-1 text-red-600"
+                        >
+                            *
+                        </span>
+                        <span className="sr-only">
+                            (obrigatório)
+                        </span>
+                    </>
+                )}
             </span>
 
             {hint && (

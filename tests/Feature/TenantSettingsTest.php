@@ -591,3 +591,39 @@ test('gestor atualiza e remove campo personalizado',function(){
         ]
     );
 });
+
+test('5c2y4 configuracoes normalizam telefone internacional', function () {
+    $tenant = fleetConfigTenant(
+        'Frota Telefone',
+        'frota-telefone'
+    );
+
+    $user = fleetConfigUser(
+        $tenant,
+        'admin_empresa',
+        'config.phone@frotapro.test'
+    );
+
+    fleetConfigActAs($this, $user, $tenant);
+
+    $this->patchJson('/api/configuracoes', [
+        'telefone' => '912 345 678',
+    ])
+        ->assertOk()
+        ->assertJsonPath(
+            'data.tenant.telefone',
+            '+351912345678'
+        );
+
+    expect($tenant->fresh()->telefone)
+        ->toBe('+351912345678');
+
+    $this->patchJson('/api/configuracoes', [
+        'telefone' => '+351123',
+    ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('telefone');
+
+    expect($tenant->fresh()->telefone)
+        ->toBe('+351912345678');
+});

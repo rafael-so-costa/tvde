@@ -93,7 +93,7 @@ Route::get('/assinaturas/remotas/{token}', [RemoteSignatureController::class, 's
 Route::post('/assinaturas/remotas/{token}/confirmar', [RemoteSignatureController::class, 'confirm'])
     ->whereUuid('token')
     ->middleware('throttle:5,1');
-Route::post('/expediente/publico/marcar', [ExpedientePublicController::class, 'marcar'])->middleware('throttle:10,1');
+Route::post('/expediente/publico/marcar', [ExpedientePublicController::class, 'marcar']);
 Route::get('/manutencoes/aprovacoes/{token}', [ManutencaoController::class, 'showAprovacaoPublica'])->middleware('throttle:30,1');
 Route::post('/manutencoes/aprovacoes/{token}/responder', [ManutencaoController::class, 'responderAprovacaoPublica'])->middleware('throttle:10,1');
 Route::get('/funcionario-convites/{token}', [FuncionarioInvitationController::class, 'show'])

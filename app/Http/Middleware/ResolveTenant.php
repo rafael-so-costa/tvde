@@ -242,6 +242,10 @@ class ResolveTenant
         if (
             $method === 'GET' &&
             in_array($path, [
+                // Consultar o tenant nao concede acesso comercial.
+                // A associacao do utilizador e validada antes
+                // desta lista de excecoes.
+                'api/tenant-context',
                 'api/portal/identity',
                 'api/permissoes-atuais',
                 'api/onboarding',

@@ -14,6 +14,7 @@ import {
 } from "@tanstack/react-query";
 
 import api from "../lib/api";
+import MissingTenantPage from "./MissingTenantPage";
 
 import {
     useTenant,
@@ -80,7 +81,7 @@ export default function TenantOnboardingGate() {
     }
 
     if (!tenant) {
-        return <Outlet />;
+        return <MissingTenantPage />;
     }
 
     if (query.isLoading || paymentQuery.isLoading) {

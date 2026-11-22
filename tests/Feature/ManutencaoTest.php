@@ -1671,3 +1671,94 @@ test('checklist pode originar manutencao e transportar quilometragem',function()
         $veiculo->fresh()->km_atual
     )->toBe(80500);
 });
+
+test('5c2y8 fornecedor normaliza telefone e preserva nif estrangeiro', function () {
+    $tenant = mntTenant(
+        'Tenant Fornecedor Internacional',
+        'tenant-fornecedor-5c2y8'
+    );
+
+    $user = mntFuncionario(
+        $tenant,
+        'fornecedor.phone@frotapro.test'
+    );
+
+    mntLogin($this, $user);
+
+    $created = $this
+        ->withHeaders(mntHeaders())
+        ->postJson('/api/fornecedores', [
+            'tipo' => 'oficina',
+            'nome' => 'Oficina Internacional',
+            'nif' => 'ESB12345678',
+            'telemovel' => '912 345 678',
+            'ativo' => true,
+        ])
+        ->assertCreated()
+        ->assertJsonPath(
+            'data.telemovel',
+            '+351912345678'
+        )
+        ->assertJsonPath(
+            'data.nif',
+            'ESB12345678'
+        );
+
+    $id = $created->json('data.id');
+
+    $this
+        ->withHeaders(mntHeaders())
+        ->patchJson("/api/fornecedores/{$id}", [
+            'telemovel' => '+34 612 345 678',
+        ])
+        ->assertOk()
+        ->assertJsonPath(
+            'data.telemovel',
+            '+34612345678'
+        );
+
+    $this
+        ->withHeaders(mntHeaders())
+        ->patchJson("/api/fornecedores/{$id}", [
+            'telemovel' => '+351123',
+        ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('telemovel');
+
+    $this->assertDatabaseHas('fornecedores', [
+        'id' => $id,
+        'tenant_id' => $tenant->id,
+        'nif' => 'ESB12345678',
+        'telemovel' => '+34612345678',
+    ]);
+});
+
+test('5c2y8 fornecedor rejeita telefone invalido na criacao', function () {
+    $tenant = mntTenant(
+        'Tenant Fornecedor Invalido',
+        'tenant-fornecedor-invalido-5c2y8'
+    );
+
+    $user = mntFuncionario(
+        $tenant,
+        'fornecedor.invalid@frotapro.test'
+    );
+
+    mntLogin($this, $user);
+
+    $this
+        ->withHeaders(mntHeaders())
+        ->postJson('/api/fornecedores', [
+            'tipo' => 'geral',
+            'nome' => 'Fornecedor Invalido',
+            'telemovel' => '+351123',
+            'ativo' => true,
+        ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('telemovel');
+
+    $this->assertDatabaseMissing('fornecedores', [
+        'tenant_id' => $tenant->id,
+        'nome' => 'Fornecedor Invalido',
+    ]);
+});

@@ -1511,3 +1511,107 @@ test('eliminar sinistro remove também os documentos privados',function(){
     Storage::disk('local')
         ->assertMissing($path);
 });
+
+test('5c2y8 sinistro normaliza telefone da testemunha', function () {
+    $tenant = stTenant(
+        'Tenant Testemunha Internacional',
+        'tenant-testemunha-5c2y8'
+    );
+
+    $user = stFuncionario(
+        $tenant,
+        'testemunha.phone@frotapro.test'
+    );
+
+    $veiculo = stVeiculo(
+        $tenant,
+        'XY-12-ZZ'
+    );
+
+    stLogin($this, $user);
+
+    $created = $this
+        ->withHeaders(stHeaders())
+        ->postJson('/api/sinistros', stPayload(
+            $veiculo,
+            null,
+            [
+                'telemovel_testemunha' =>
+                    '00351 912 345 678',
+            ]
+        ))
+        ->assertCreated()
+        ->assertJsonPath(
+            'data.telemovel_testemunha',
+            '+351912345678'
+        );
+
+    $id = $created->json('data.id');
+
+    $this
+        ->withHeaders(stHeaders())
+        ->patchJson("/api/sinistros/{$id}", [
+            'telemovel_testemunha' =>
+                '+34 612 345 678',
+        ])
+        ->assertOk()
+        ->assertJsonPath(
+            'data.telemovel_testemunha',
+            '+34612345678'
+        );
+
+    $this
+        ->withHeaders(stHeaders())
+        ->patchJson("/api/sinistros/{$id}", [
+            'telemovel_testemunha' => '+351123',
+        ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(
+            'telemovel_testemunha'
+        );
+
+    $this->assertDatabaseHas('sinistros', [
+        'id' => $id,
+        'tenant_id' => $tenant->id,
+        'telemovel_testemunha' =>
+            '+34612345678',
+    ]);
+});
+
+test('5c2y8 sinistro rejeita telefone invalido da testemunha', function () {
+    $tenant = stTenant(
+        'Tenant Testemunha Invalida',
+        'tenant-testemunha-invalida-5c2y8'
+    );
+
+    $user = stFuncionario(
+        $tenant,
+        'testemunha.invalid@frotapro.test'
+    );
+
+    $veiculo = stVeiculo(
+        $tenant,
+        'XZ-34-ZZ'
+    );
+
+    stLogin($this, $user);
+
+    $this
+        ->withHeaders(stHeaders())
+        ->postJson('/api/sinistros', stPayload(
+            $veiculo,
+            null,
+            [
+                'telemovel_testemunha' => '+351123',
+            ]
+        ))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(
+            'telemovel_testemunha'
+        );
+
+    $this->assertDatabaseMissing('sinistros', [
+        'tenant_id' => $tenant->id,
+        'veiculo_id' => $veiculo->id,
+    ]);
+});

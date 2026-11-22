@@ -25,6 +25,7 @@ import {
     X,
 } from 'lucide-react';
 import api from '../../lib/api';
+import InternationalPhoneInput from '../InternationalPhoneInput';
 import {useTenant} from '../../contexts/TenantContext';
 import type {
     FornecedorPayload,
@@ -751,14 +752,11 @@ export default function FornecedoresTab(){
                                 </Field>
 
                                 <Field label="Telemóvel">
-                                    <input
-                                        maxLength={50}
+                                    <InternationalPhoneInput
+                                        id="fornecedor-telemovel"
                                         value={form.telemovel}
-                                        onChange={event=>
-                                            update(
-                                                'telemovel',
-                                                event.target.value
-                                            )
+                                        onChange={value=>
+                                            update('telemovel',value)
                                         }
                                         className={inputClass}
                                     />
