@@ -15,6 +15,11 @@ Route::middleware([
         );
 
         Route::post(
+            '/checkout/cupao/cotacao',
+            [SaasInitialCheckoutController::class, 'quoteCoupon']
+        )->middleware('throttle:30,1');
+
+        Route::post(
             '/checkout',
             [SaasInitialCheckoutController::class, 'prepare']
         )->middleware('throttle:10,1');

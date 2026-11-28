@@ -27,7 +27,16 @@ type Plan = {
     };
 };
 
+type InitialCouponQuote = {
+    code: string;
+    subtotal: string;
+    discount: string;
+    total: string;
+    currency: string;
+};
+
 type PaymentState = {
+    coupons_enabled: boolean;
     mode: "initial" | "renewal" | "active" | "manual" | "none";
     needs_payment: boolean;
     can_manage: boolean;
@@ -109,6 +118,8 @@ export default function SaasRenewalPage() {
 
     const [planCode, setPlanCode] = useState("");
     const [billingCycle, setBillingCycle] = useState("monthly");
+    const [couponInput, setCouponInput] = useState("");
+    const [appliedKey, setAppliedKey] = useState("");
 
     const query = useQuery({
         queryKey: ["saas-renovacao", tenant?.id],
@@ -146,18 +157,169 @@ export default function SaasRenewalPage() {
             ? selectedPlan?.prices.yearly
             : selectedPlan?.prices.monthly;
 
+    const couponCode = couponInput.trim().toUpperCase();
+    const canQuote = Boolean(
+        tenant?.id && data?.coupons_enabled && data?.can_manage &&
+        (data.mode === "initial" || data.mode === "renewal") && !data.charge
+    );
+    const quoteKey = JSON.stringify([
+        tenant?.id,
+        data?.mode,
+        data?.subscription?.current_period_ends_at,
+        data?.mode === "renewal"
+            ? data.subscription?.plan_code
+            : selectedPlanCode,
+        data?.mode === "renewal"
+            ? data.subscription?.billing_cycle
+            : selectedBillingCycle,
+        data?.mode === "renewal"
+            ? data.subscription?.price_amount
+            : selectedPrice,
+        couponCode,
+    ]);
+    const quoteMatches = canQuote && couponCode !== "" && appliedKey === quoteKey;
+
+    const quoteQuery = useQuery({
+        queryKey: ["saas-coupon-quote", quoteKey],
+        enabled: quoteMatches,
+        retry: false,
+        refetchOnWindowFocus: false,
+        queryFn: async () => {
+            if (data?.mode === "renewal") {
+                const response = await api.post(
+                    "/api/saas/renovacao/cupao/cotacao",
+                    { coupon_code: couponCode }
+                );
+
+                return response.data.data as InitialCouponQuote;
+            }
+
+            const response = await api.post("/api/saas/checkout/cupao/cotacao", {
+                plan_code: selectedPlanCode,
+                billing_cycle: selectedBillingCycle,
+                coupon_code: couponCode,
+            });
+            return response.data.data as InitialCouponQuote;
+        },
+    });
+
+    const initialCouponQuote = quoteMatches && quoteQuery.isSuccess && !quoteQuery.isFetching
+        ? quoteQuery.data
+        : undefined;
+    const couponUnavailable = Boolean(couponCode) && !canQuote;
+    const couponNeedsQuote = Boolean(couponCode) && (!canQuote || !initialCouponQuote);
+
+    const freeCheckout = Boolean(
+        initialCouponQuote && initialCouponQuote.total === "0.00"
+    );
+
     const mutation = useMutation({
         mutationFn: async () => {
+            if (couponUnavailable) {
+                throw new Error("O cup\u00e3o deixou de estar dispon\u00edvel. Remova-o e confirme novamente o valor.");
+            }
+
+            if (
+                data?.mode === "renewal" &&
+                canQuote &&
+                couponCode
+            ) {
+                if (!initialCouponQuote || !freeCheckout) {
+                    throw new Error(
+                        "Aplique um cup\u00e3o integral antes de renovar."
+                    );
+                }
+
+                const response = await api.post(
+                    "/api/saas/renovacao/cupao/ativar",
+                    { coupon_code: initialCouponQuote.code }
+                );
+
+                const settlement = response.data.data;
+
+                if (
+                    settlement.status !== "paid" ||
+                    settlement.settlement_kind !== "free_coupon" ||
+                    settlement.provider !== "internal_coupon" ||
+                    String(settlement.amount) !== "0.00"
+                ) {
+                    await queryClient.invalidateQueries({
+                        queryKey: ["saas-renovacao", tenant?.id],
+                    });
+
+                    throw new Error(
+                        "N\u00e3o foi poss\u00edvel confirmar a renova\u00e7\u00e3o gratuita."
+                    );
+                }
+
+                // Nunca emitir referencia depois desta operacao.
+                return;
+            }
+
             if (data?.mode === "initial" && !data?.charge) {
-                await api.post("/api/saas/checkout", {
+                if (couponNeedsQuote) {
+                    throw new Error("Aplique o cup\u00e3o antes de emitir a refer\u00eancia.");
+                }
+                const prepared = await api.post("/api/saas/checkout", {
                     plan_code: selectedPlanCode,
                     billing_cycle: selectedBillingCycle,
+                    ...(initialCouponQuote ? { coupon_code: initialCouponQuote.code } : {}),
                 });
+
+                const preparedCharge = prepared.data.data;
+
+                // Uma liquidacao interna concluida nunca deve
+                // solicitar uma referencia ao prestador externo.
+                if (
+                    preparedCharge.status === "paid" &&
+                    preparedCharge.settlement_kind === "free_coupon" &&
+                    String(preparedCharge.total) === "0.00"
+                ) {
+                    return;
+                }
+
+                if (
+                    preparedCharge.status !== "pending" ||
+                    !Number.isFinite(Number(preparedCharge.total)) ||
+                    Number(preparedCharge.total) <= 0
+                ) {
+                    await queryClient.invalidateQueries({
+                        queryKey: ["saas-renovacao", tenant?.id],
+                    });
+
+                    throw new Error(
+                        "A cobran\u00e7a n\u00e3o permite emitir uma refer\u00eancia."
+                    );
+                }
+
+                if (initialCouponQuote &&
+                    Number(prepared.data.data.total) !== Number(initialCouponQuote.total)) {
+                    await queryClient.invalidateQueries({
+                        queryKey: ["saas-renovacao", tenant?.id],
+                    });
+                    throw new Error("O total mudou. Confira o valor da cobran\u00e7a antes de emitir.");
+                }
+            }
+
+            if (data?.charge && (
+                data.charge.status !== "pending" ||
+                !Number.isFinite(Number(data.charge.total)) ||
+                Number(data.charge.total) <= 0
+            )) {
+                await queryClient.invalidateQueries({
+                    queryKey: ["saas-renovacao", tenant?.id],
+                });
+
+                throw new Error(
+                    "Esta cobran\u00e7a n\u00e3o permite emitir uma refer\u00eancia."
+                );
             }
 
             await api.post("/api/saas/renovacao/referencia");
         },
         onSuccess: async () => {
+            setCouponInput("");
+            setAppliedKey("");
             await queryClient.invalidateQueries({
                 queryKey: ["saas-renovacao", tenant?.id],
             });
@@ -203,7 +365,7 @@ export default function SaasRenewalPage() {
                     </h1>
                     <p className="mt-3 leading-7 text-slate-300">
                         {isInitial
-                            ? "Escolha o plano e emita a referência Multibanco para ativar o acesso."
+                            ? "Escolha o plano e conclua a contrata\u00e7\u00e3o para ativar o acesso."
                             : "O período da subscrição terminou. Os dados da empresa continuam guardados. A gestão será libertada após confirmação do pagamento."}
                     </p>
                 </div>
@@ -217,7 +379,7 @@ export default function SaasRenewalPage() {
                         <div className="mt-5 grid gap-4 sm:grid-cols-2">
                             <label className="block text-sm font-medium text-slate-700">
                                 Plano
-                                <select
+                                <select disabled={mutation.isPending}
                                     value={selectedPlanCode}
                                     onChange={e => {
                                         setPlanCode(e.target.value);
@@ -234,7 +396,7 @@ export default function SaasRenewalPage() {
                             </label>
                             <label className="block text-sm font-medium text-slate-700">
                                 Periodicidade
-                                <select
+                                <select disabled={mutation.isPending}
                                     value={selectedBillingCycle}
                                     onChange={e => setBillingCycle(e.target.value)}
                                     className="mt-2 w-full rounded-xl border border-slate-300 px-3 py-3"
@@ -338,11 +500,116 @@ export default function SaasRenewalPage() {
                         </div>
                     )}
 
+                    {couponUnavailable && data.can_manage && (
+                        <div
+                            role="alert"
+                            className="mt-5 space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"
+                        >
+                            <p>
+                                {"O cup\u00e3o deixou de estar dispon\u00edvel. Confirme o valor atualizado antes de continuar."}
+                            </p>
+                            <button
+                                type="button"
+                                disabled={mutation.isPending}
+                                className="rounded-xl border border-amber-300 px-4 py-2 font-semibold"
+                                onClick={() => {
+                                    setCouponInput("");
+                                    setAppliedKey("");
+                                }}
+                            >
+                                {"Remover cup\u00e3o e continuar"}
+                            </button>
+                        </div>
+                    )}
+
+                    {canQuote && (
+                        <fieldset disabled={mutation.isPending} className="mt-5 space-y-2">
+                            <label htmlFor="initial-coupon" className="block text-sm font-medium text-slate-700">
+                                Cupão promocional
+                            </label>
+                            <div className="flex flex-wrap gap-2">
+                                <input
+                                    id="initial-coupon"
+                                    type="text"
+                                    maxLength={64}
+                                    value={couponInput}
+                                    autoCapitalize="characters"
+                                    spellCheck={false}
+                                    onChange={event => {
+                                        setAppliedKey("");
+                                        setCouponInput(event.target.value);
+                                    }}
+                                    className="min-w-0 flex-1 rounded-xl border border-slate-300 px-3 py-2"
+                                />
+                                <button type="button"
+                                    disabled={
+                                        !couponCode ||
+                                        (data.mode === "initial" && !selectedPrice) ||
+                                        quoteQuery.isFetching
+                                    }
+                                    onClick={() => {
+                                        if (quoteMatches) void quoteQuery.refetch();
+                                        else setAppliedKey(quoteKey);
+                                    }}
+                                    className="rounded-xl border border-indigo-300 px-4 py-2 text-indigo-700 disabled:opacity-50"
+                                >
+                                    Aplicar
+                                </button>
+                                {couponInput && (
+                                    <button type="button" onClick={() => {
+                                        setCouponInput("");
+                                        setAppliedKey("");
+                                    }} className="px-2 text-sm text-slate-600">
+                                        Remover
+                                    </button>
+                                )}
+                            </div>
+                            <div aria-live="polite" className="text-sm">
+                                {quoteMatches && quoteQuery.isFetching && <p>A validar...</p>}
+                                {quoteMatches && quoteQuery.isError && (
+                                    <p className="text-red-700">{errorText(quoteQuery.error)}</p>
+                                )}
+                                {initialCouponQuote && (
+                                    <p className="text-emerald-700">
+                                        {initialCouponQuote.code} aplicado. Subtotal {money(initialCouponQuote.subtotal)}.
+                                        {" "}Desconto {money(initialCouponQuote.discount)}.
+                                    </p>
+                                )}
+                            </div>
+                        </fieldset>
+                    )}
+
                     <div className="mt-6 rounded-2xl bg-slate-50 p-5">
+                        {freeCheckout && (
+                            <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+                                <p className="font-semibold">
+                                    {"Subscri\u00e7\u00e3o gratuita neste ciclo"}
+                                </p>
+                                <p className="mt-1">
+                                    {"Nenhum pagamento ser\u00e1 solicitado. O cup\u00e3o ser\u00e1 consumido ao confirmar a ativa\u00e7\u00e3o."}
+                                </p>
+                                <p className="mt-2">
+                                    {"Pr\u00f3ximo ciclo, sem novo desconto: "}
+                                    <strong>
+                                        {money(
+                                            data.mode === "renewal"
+                                                ? initialCouponQuote?.subtotal
+                                                : selectedPrice
+                                        )}
+                                    </strong>
+                                    {(data.mode === "renewal"
+                                        ? data.subscription?.billing_cycle
+                                        : selectedBillingCycle) === "yearly"
+                                        ? " / ano."
+                                        : " / m\u00eas."}
+                                </p>
+                            </div>
+                        )}
+
                         <p className="text-sm text-slate-500">Valor da cobrança</p>
                         <p className="mt-1 text-3xl font-bold text-slate-950">
                             {money(
-                                data.charge?.total ??
+                                data.charge?.total ?? initialCouponQuote?.total ??
                                 (isInitial ? selectedPrice : data.subscription?.price_amount)
                             )}
                         </p>
@@ -364,7 +631,9 @@ export default function SaasRenewalPage() {
                         <div className="flex items-center gap-3">
                             <CreditCard className="h-6 w-6 text-indigo-600" />
                             <h2 className="text-lg font-bold text-slate-900">
-                                Pagamento Multibanco
+                                {freeCheckout
+                                    ? "Ativa\u00e7\u00e3o gratuita"
+                                    : "Pagamento Multibanco"}
                             </h2>
                         </div>
 
@@ -410,7 +679,7 @@ export default function SaasRenewalPage() {
                                 )}
                                 <button
                                     type="button"
-                                    disabled={mutation.isPending || (
+                                    disabled={mutation.isPending || couponNeedsQuote || (
                                         isInitial && !data.charge &&
                                         (!selectedPrice || Number(selectedPrice) <= 0)
                                     )}
@@ -418,9 +687,13 @@ export default function SaasRenewalPage() {
                                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                                 >
                                     {mutation.isPending && <LoaderCircle className="h-5 w-5 animate-spin" />}
-                                    {expiredReference
-                                        ? "Gerar nova referência Multibanco"
-                                        : "Gerar referência Multibanco"}
+                                    {freeCheckout
+                                        ? data.mode === "renewal"
+                                            ? "Renovar subscri\u00e7\u00e3o gratuitamente"
+                                            : "Ativar subscri\u00e7\u00e3o gratuitamente"
+                                        : expiredReference
+                                            ? "Gerar nova refer\u00eancia Multibanco"
+                                            : "Gerar refer\u00eancia Multibanco"}
                                 </button>
                             </div>
                         )}
@@ -434,7 +707,9 @@ export default function SaasRenewalPage() {
                 )}
 
                 <p className="text-center text-sm text-slate-500">
-                    A emissão da referência não representa pagamento. A ativação depende da liquidação confirmada pelo prestador.
+                    {freeCheckout
+                        ? "A ativa\u00e7\u00e3o depende da valida\u00e7\u00e3o definitiva do cup\u00e3o pelo FrotaPro."
+                        : "A emiss\u00e3o da refer\u00eancia n\u00e3o representa pagamento. A ativa\u00e7\u00e3o depende da liquida\u00e7\u00e3o confirmada pelo prestador."}
                 </p>
             </div>
         </main>

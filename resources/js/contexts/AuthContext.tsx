@@ -7,6 +7,8 @@ import {
 } from 'react';
 import api, {
     AUTH_EXPIRED_EVENT,
+    advanceAuthGeneration,
+    currentAuthGeneration,
 } from '../lib/api';
 import type {
     AuthUser,
@@ -40,15 +42,18 @@ export function AuthProvider({
         useState(true);
 
     async function refresh(): Promise<void> {
+        const generation = currentAuthGeneration();
         try {
             const response =
                 await api.get('/api/user');
 
-            setUser(
-                response.data.user
-            );
+            if (generation === currentAuthGeneration()) {
+                setUser(response.data.user);
+            }
         } catch {
-            setUser(null);
+            if (generation === currentAuthGeneration()) {
+                setUser(null);
+            }
         }
     }
 
@@ -65,18 +70,19 @@ export function AuthProvider({
                 payload
             );
 
-        setUser(
-            response.data.user
-        );
+        advanceAuthGeneration();
+        setUser(response.data.user);
     }
 
     async function logout(): Promise<void> {
         await api.post('/logout');
+        advanceAuthGeneration();
         setUser(null);
     }
 
     useEffect(()=>{
         const handleExpiredSession=()=>{
+            advanceAuthGeneration();
             setUser(null);
         };
 

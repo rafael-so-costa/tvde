@@ -1,6 +1,6 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { resolvePortalDestination } from "../lib/portal";
-import { Link, Navigate, useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
     CheckCircle2,
     LoaderCircle,
@@ -12,10 +12,34 @@ import {
 import axios from "axios";
 import { useAuth } from "../contexts/AuthContext";
 
+function AuthenticatedLoginRedirect({ fallback }: { fallback: string }) {
+    const navigate = useNavigate();
+
+    useEffect(() => {
+        let active = true;
+
+        async function redirect() {
+            let destination = fallback;
+            try {
+                destination = (await resolvePortalDestination(fallback)) || fallback;
+            } catch {
+                // Mantem o destino do perfil se a consulta do portal falhar.
+            }
+
+            if (active) {
+                navigate(destination, { replace: true });
+            }
+        }
+
+        void redirect();
+        return () => { active = false; };
+    }, [fallback, navigate]);
+
+    return <p role="status">A abrir a sua conta...</p>;
+}
+
 export default function LoginPage() {
     const { user, loading, login } = useAuth();
-
-    const navigate = useNavigate();
 
     const [email, setEmail] = useState("");
 
@@ -29,9 +53,9 @@ export default function LoginPage() {
 
     if (!loading && user) {
         return (
-            <Navigate
-                to={user.super_admin ? "/backoffice" : "/painel"}
-                replace
+            <AuthenticatedLoginRedirect
+                key={user.id}
+                fallback={user.super_admin ? "/backoffice" : "/painel"}
             />
         );
     }
@@ -48,11 +72,6 @@ export default function LoginPage() {
                 remember,
             });
 
-            const destination = await resolvePortalDestination("/painel");
-
-            navigate(destination, {
-                replace: true,
-            });
         } catch (exception) {
             if (axios.isAxiosError(exception)) {
                 setError(

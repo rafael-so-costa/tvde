@@ -232,7 +232,11 @@ class ResolveTenant
 
         if (
             $method === 'POST' &&
-            $path === 'api/saas/renovacao/referencia'
+            in_array($path, [
+                'api/saas/renovacao/referencia',
+                'api/saas/renovacao/cupao/cotacao',
+                'api/saas/renovacao/cupao/ativar',
+            ], true)
         ) {
             return true;
         }
@@ -290,6 +294,13 @@ class ResolveTenant
         if (
             in_array($method, ['GET', 'POST'], true) &&
             $path === 'api/saas/checkout'
+        ) {
+            return true;
+        }
+
+        if (
+            $method === 'POST' &&
+            $path === 'api/saas/checkout/cupao/cotacao'
         ) {
             return true;
         }

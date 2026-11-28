@@ -40,6 +40,83 @@ final class CouponCheckoutService
 
         $source = $this->source($scope, $id);
 
+        return $this->quoteSource($scope, $source, $code);
+    }
+
+    public function quoteInitialPlan(
+        SaasSubscription $subscription,
+        \App\Models\SaasPlan $plan,
+        string $cycle,
+        string $code
+    ): array {
+        $this->requireEnabled();
+
+        if (
+            $subscription->status !== SaasSubscription::STATUS_PENDING_PAYMENT ||
+            !$subscription->tenant_id ||
+            !$plan->ativo
+        ) {
+            $this->reject('Subscricao ou plano indisponivel para checkout inicial.');
+        }
+
+        $price = match ($cycle) {
+            SaasSubscription::BILLING_MONTHLY => $plan->price_monthly,
+            SaasSubscription::BILLING_YEARLY => $plan->price_yearly,
+            default => null,
+        };
+
+        if ($price === null || $this->cents((string) $price) < 1) {
+            $this->reject('Preco indisponivel para a periodicidade escolhida.');
+        }
+
+        return $this->quoteSource(
+            SaasCoupon::SCOPE_SAAS,
+            $subscription,
+            $code,
+            (string) $price
+        );
+    }
+
+    public function quoteFreeRenewal(
+        SaasSubscription $subscription,
+        string $code,
+        string $price
+    ): array {
+        $this->requireEnabled();
+
+        if (($subscription->currency ?: 'EUR') !== 'EUR' ||
+            $this->cents($price) < 1) {
+
+            $this->reject(
+                'Preco ou moeda indisponivel para renovacao gratuita.'
+            );
+        }
+
+        // Preco obtido exclusivamente pelo servidor.
+        $quote = $this->quoteSource(
+            SaasCoupon::SCOPE_SAAS,
+            $subscription,
+            $code,
+            $price
+        );
+
+        if ($quote['total'] !== '0.00') {
+            $this->reject(
+                'Este fluxo de renovacao exige um desconto integral.'
+            );
+        }
+
+        return $quote;
+    }
+
+    private function quoteSource(
+        string $scope,
+        SaasSubscription|AdOrder $source,
+        string $code,
+        ?string $trustedCheckoutPrice = null
+    ): array {
+        $id = $source->getKey();
+
         if (
             $scope === SaasCoupon::SCOPE_ADS &&
             SaasCouponRedemption::query()
@@ -74,10 +151,10 @@ final class CouponCheckoutService
         }
 
         $subtotal = $scope === SaasCoupon::SCOPE_SAAS
-            ? $source->price_amount
+            ? ($trustedCheckoutPrice ?? $source->price_amount)
             : $source->subtotal;
 
-        $currency = $source->currency ?: 'EUR';
+        $currency = $trustedCheckoutPrice !== null ? 'EUR' : ($source->currency ?: 'EUR');
 
         $now = CarbonImmutable::now('UTC');
 
@@ -133,18 +210,22 @@ final class CouponCheckoutService
                 ->where('status', AdOrder::STATUS_PAID)
                 ->count();
 
-        $quote = $this->eligibility->quote(
-            $coupon,
-            $scope,
-            (string) $subtotal,
-            (string) $currency,
-            $globalQuery->count(),
-            $customerQuery->count(),
-            $previous,
-            $now
-        );
+        try {
+            $quote = $this->eligibility->quote(
+                $coupon,
+                $scope,
+                (string) $subtotal,
+                (string) $currency,
+                $globalQuery->count(),
+                $customerQuery->count(),
+                $previous,
+                $now
+            );
+        } catch (\InvalidArgumentException $exception) {
+            $this->reject($exception->getMessage());
+        }
 
-        if ($this->cents((string) $quote['total']) < 1) {
+        if ($this->cents((string) $quote['total']) < 1 && $trustedCheckoutPrice === null) {
             $this->reject(
                 'Desconto integral ainda não disponível para pagamentos Multibanco.'
             );
@@ -156,8 +237,9 @@ final class CouponCheckoutService
             'discount' => (string) $quote['discount'],
             'total' => (string) $quote['total'],
             'currency' => $currency,
-            'note' =>
-                'Cotação informativa. Validada novamente ao emitir a referência.',
+            'note' => $this->cents((string) $quote['total']) === 0
+                ? 'Cotacao informativa. Desconto integral validado novamente na ativacao.'
+                : 'Cotacao informativa. Validada novamente ao emitir a referencia.',
         ];
     }
 
@@ -192,10 +274,11 @@ final class CouponCheckoutService
 
         $locked = false;
 
-        if ($driver === 'mysql') {
+        if (in_array($driver, ['mysql', 'mariadb'], true)) {
             $result = $connection->selectOne(
                 'SELECT GET_LOCK(?, 10) AS acquired',
-                [$lockName]
+                [$lockName],
+                false
             );
 
             if ((int) ($result->acquired ?? 0) !== 1) {
@@ -262,12 +345,16 @@ final class CouponCheckoutService
                     );
                 }
 
-                $reservation = $this->reservations->reserve(
-                    $code,
-                    $scope,
-                    $id,
-                    'charge:' . $charge->id
-                );
+                try {
+                    $reservation = $this->reservations->reserve(
+                        $code,
+                        $scope,
+                        $id,
+                        'charge:' . $charge->id
+                    );
+                } catch (\InvalidArgumentException $exception) {
+                    $this->reject($exception->getMessage());
+                }
 
                 $this->binding->bind(
                     $reservation->id,
@@ -301,7 +388,8 @@ final class CouponCheckoutService
             if ($locked) {
                 $connection->selectOne(
                     'SELECT RELEASE_LOCK(?) AS released',
-                    [$lockName]
+                    [$lockName],
+                    false
                 );
             }
         }

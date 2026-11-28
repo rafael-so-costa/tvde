@@ -156,6 +156,8 @@ final class CouponChargeBindingServiceTest extends TestCase
             'name' => 'Teste',
             'discount_type' => $type,
             'discount_value' => $value,
+            'max_redemptions' => $type === 'percentage' && $value === '100.00' ? 1 : null,
+            'max_per_customer' => $type === 'percentage' && $value === '100.00' ? 1 : null,
             'applies_to' => 'both',
             'enabled' => true,
             'first_payment_only' => true,

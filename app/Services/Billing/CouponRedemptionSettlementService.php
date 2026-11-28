@@ -32,17 +32,8 @@ final class CouponRedemptionSettlementService
         return DB::transaction(
             function () use ($paymentId): ?SaasCouponRedemption {
 
-                // Mesma ordem inicial de bloqueios
-                // do BillingService::confirmPaid.
-                $payment = BillingPayment::query()
-                    ->lockForUpdate()
-                    ->findOrFail($paymentId);
-
-                $charge = BillingCharge::query()
-                    ->lockForUpdate()
-                    ->findOrFail(
-                        $payment->billing_charge_id
-                    );
+                // Same charge/payment order as BillingService::confirmPaid.
+                [$payment, $charge] = BillingService::lockPaymentContext($paymentId);
 
                 $record = SaasCouponRedemption::query()
                     ->where(
@@ -136,7 +127,9 @@ final class CouponRedemptionSettlementService
                         'status',
                         BillingPayment::STATUS_PAID
                     )
-                    ->count();
+                    ->lockForUpdate()
+                    ->limit(2)
+                    ->toBase()->get(['id'])->count();
 
                 if ($paidCount !== 1) {
                     $this->reject(

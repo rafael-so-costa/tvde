@@ -46,6 +46,7 @@ final class CouponReservationService
         }
 
         $charge = BillingCharge::query()
+            ->useWritePdo()
             ->findOrFail($chargeId);
 
         if (! in_array($charge->source_type, [
@@ -148,13 +149,38 @@ final class CouponReservationService
                 $subtotal = $source['subtotal'];
                 $currency = $source['currency'];
 
+                // Lock the charge before its reservation, including retries.
+                $charge = null;
+                if (str_starts_with($purchaseKey, 'charge:')) {
+                    $chargeId = substr($purchaseKey, 7);
+                    if (! Str::isUuid($chargeId)) {
+                        throw new InvalidArgumentException(
+                            'Identidade de cobranca invalida.'
+                        );
+                    }
+
+                    $charge = BillingCharge::query()
+                        ->lockForUpdate()->findOrFail($chargeId);
+
+                    if ($charge->source_type !== $scope ||
+                        (string) $charge->source_id !== $sourceId ||
+                        $charge->status !== BillingCharge::STATUS_PENDING ||
+                        $charge->currency !== $currency ||
+                        ($scope === SaasCoupon::SCOPE_SAAS &&
+                            (string) $charge->tenant_id !== $customerId)) {
+                        throw ValidationException::withMessages([
+                            'coupon' => 'Cobranca nao elegivel ou origem incompativel.',
+                        ]);
+                    }
+                }
+
                 $existing = SaasCouponRedemption::query()
                     ->where('idempotency_key', $key)
                     ->lockForUpdate()
                     ->first();
 
                 if ($existing) {
-                    if (
+                    if (! (
                         $existing->saas_coupon_id === $coupon->id &&
                         $existing->source_type === $scope &&
                         $existing->source_id === $sourceId &&
@@ -163,31 +189,21 @@ final class CouponReservationService
                         $existing->currency === $currency &&
                         (string) $existing->subtotal_amount === $subtotal &&
                         $existing->status === SaasCouponRedemption::STATUS_RESERVED &&
-                        $existing->reserved_until->greaterThan($at)
-                    ) {
-                        return $existing;
+                        $existing->reserved_until->greaterThan($at) &&
+                        ($charge === null || $existing->billing_charge_id === null ||
+                            $existing->billing_charge_id === $charge->id)
+                    )) {
+                        throw ValidationException::withMessages([
+                            'coupon' =>
+                                'Esta compra ja tem uma reserva incompativel ou encerrada.',
+                        ]);
                     }
-
-                    throw ValidationException::withMessages([
-                        'coupon' =>
-                            'Esta compra ja tem uma reserva incompativel ou encerrada.',
-                    ]);
                 }
 
-                // Chaves charge:UUID sao validadas
-                // exclusivamente com dados da BD.
-                if (str_starts_with($purchaseKey, 'charge:')) {
-                    $chargeId = substr($purchaseKey, 7);
-
-                    if (! Str::isUuid($chargeId)) {
-                        throw new InvalidArgumentException(
-                            'Identidade de cobranca invalida.'
-                        );
-                    }
-
-                    $charge = BillingCharge::query()
-                        ->lockForUpdate()
-                        ->findOrFail($chargeId);
+                // Validate unbound retries as well as new reservations.
+                // Bound retries retain their original financial snapshot.
+                if ($charge !== null &&
+                    ($existing === null || $existing->billing_charge_id === null)) {
 
                     $identityService = app(
                         CouponBillingCycleIdentityService::class
@@ -225,6 +241,10 @@ final class CouponReservationService
                                 'Identidade da compra incompativel.',
                         ]);
                     }
+                }
+
+                if ($existing !== null) {
+                    return $existing;
                 }
 
                 $active = static function ($query) use ($at): void {
@@ -297,7 +317,13 @@ final class CouponReservationService
 
                 $active($globalQuery);
 
-                $globalCount = $globalQuery->count();
+                // Current reads: a previous consistent read may have established
+                // an older InnoDB snapshot before the coupon was locked.
+                $globalCount = $coupon->max_redemptions === null
+                    ? 0
+                    : $globalQuery->lockForUpdate()
+                        ->limit(max(1, $coupon->max_redemptions))
+                        ->toBase()->get(['id'])->count();
 
                 $customerQuery = SaasCouponRedemption::query()
                     ->where('saas_coupon_id', $coupon->id)
@@ -306,7 +332,11 @@ final class CouponReservationService
 
                 $active($customerQuery);
 
-                $customerCount = $customerQuery->count();
+                $customerCount = $coupon->max_per_customer === null
+                    ? 0
+                    : $customerQuery->lockForUpdate()
+                        ->limit(max(1, $coupon->max_per_customer))
+                        ->toBase()->get(['id'])->count();
 
                 $quote = $this->eligibility->quote(
                     $coupon,
@@ -467,7 +497,8 @@ final class CouponReservationService
                     'status',
                     BillingCharge::STATUS_PAID
                 )
-                ->count();
+                ->lockForUpdate()
+                ->first(['id']) !== null ? 1 : 0;
 
             return [
                 'customer_type' => 'tenant',
@@ -506,7 +537,8 @@ final class CouponReservationService
                 'status',
                 AdOrder::STATUS_PAID
             )
-            ->count();
+            ->lockForUpdate()
+            ->first(['id']) !== null ? 1 : 0;
 
         return [
             'customer_type' => 'advertiser',

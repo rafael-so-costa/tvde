@@ -250,12 +250,145 @@ final class CouponEligibilityServiceTest extends TestCase
         );
     }
 
+    public function test_r31c_accepts_full_percentage_single_use(): void
+    {
+        $quote = $this->quote($this->coupon([
+            'discount_value' => '100.00',
+            'max_redemptions' => 1,
+            'max_per_customer' => 1,
+        ]));
+
+        self::assertSame('50.00', $quote['discount']);
+        self::assertSame('0.00', $quote['total']);
+    }
+
+    public function test_r31c_rejects_unsafe_full_percentage_limits(): void
+    {
+        $cases = [
+            [null, null],
+            [null, 1],
+            [1, null],
+            [2, 1],
+            [1, 2],
+            [2, 2],
+        ];
+
+        foreach ($cases as [$global, $customer]) {
+            try {
+                $this->quote($this->coupon([
+                    'discount_value' => '100.00',
+                    'max_redemptions' => $global,
+                    'max_per_customer' => $customer,
+                ]));
+
+                self::fail('Cupao integral inseguro aceite.');
+            } catch (InvalidArgumentException $exception) {
+                self::assertStringContainsString(
+                    'Total zero exige cupao de utilizacao unica',
+                    $exception->getMessage()
+                );
+            }
+        }
+    }
+
+    public function test_r31c_rejects_fixed_discount_with_zero_total_and_multiple_uses(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Total zero exige cupao de utilizacao unica');
+
+        $this->quote($this->coupon([
+            'discount_type' => SaasCoupon::TYPE_FIXED,
+            'discount_value' => '30.00',
+            'max_redemptions' => 10,
+            'max_per_customer' => 1,
+        ]), subtotal: '29.90');
+    }
+
+    public function test_r31c_accepts_fixed_discount_with_zero_total_and_single_use(): void
+    {
+        $quote = $this->quote($this->coupon([
+            'discount_type' => SaasCoupon::TYPE_FIXED,
+            'discount_value' => '30.00',
+            'max_redemptions' => 1,
+            'max_per_customer' => 1,
+        ]), subtotal: '29.90');
+
+        self::assertSame('29.90', $quote['discount']);
+        self::assertSame('0.00', $quote['total']);
+    }
+
+    public function test_r31c_rejects_zero_total_from_percentage_rounding(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Total zero exige cupao de utilizacao unica');
+
+        $this->quote($this->coupon([
+            'discount_value' => '99.99',
+            'max_redemptions' => 10,
+            'max_per_customer' => 1,
+        ]), subtotal: '0.01');
+    }
+
+    public function test_r31c_accepts_rounded_zero_with_single_use(): void
+    {
+        $quote = $this->quote($this->coupon([
+            'discount_value' => '99.99',
+            'max_redemptions' => 1,
+            'max_per_customer' => 1,
+        ]), subtotal: '0.01');
+
+        self::assertSame('0.00', $quote['total']);
+    }
+
+    public function test_r31c_rejects_free_advertising(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage(
+            'Desconto integral apenas disponivel para subscricoes SaaS'
+        );
+
+        $this->quote(
+            $this->coupon([
+                'discount_value' => '100.00',
+                'max_redemptions' => 1,
+                'max_per_customer' => 1,
+            ]),
+            scope: SaasCoupon::SCOPE_ADS
+        );
+    }
+
+    public function test_r31c_preserves_partial_fixed_discount(): void
+    {
+        $quote = $this->quote($this->coupon([
+            'discount_type' => SaasCoupon::TYPE_FIXED,
+            'discount_value' => '10.00',
+            'max_redemptions' => 100,
+            'max_per_customer' => 5,
+        ]));
+
+        self::assertSame('40.00', $quote['total']);
+    }
+
+    public function test_r31c_rejects_already_consumed_free_coupon(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Limite global do cupao atingido');
+
+        $this->quote($this->coupon([
+            'discount_value' => '100.00',
+            'max_redemptions' => 1,
+            'max_per_customer' => 1,
+        ]), globalUsageCount: 1);
+    }
+
     public function test_calculates_full_discount_without_payment(): void
     {
         $quote = $this->quote(
             $this->coupon([
                 'discount_type' => SaasCoupon::TYPE_FIXED,
                 'discount_value' => '100.00',
+                'max_redemptions' => 1,
+                'max_per_customer' => 1,
             ])
         );
 

@@ -191,6 +191,20 @@ final class CouponEligibilityService
             (string) $coupon->discount_value
         );
 
+        if ($this->moneyToCents($amounts['total']) === 0) {
+            if ($scope !== SaasCoupon::SCOPE_SAAS) {
+                throw new InvalidArgumentException(
+                    'Desconto integral apenas disponivel para subscricoes SaaS.'
+                );
+            }
+
+            if ($coupon->max_redemptions !== 1 || $coupon->max_per_customer !== 1) {
+                throw new InvalidArgumentException(
+                    'Total zero exige cupao de utilizacao unica global e por cliente.'
+                );
+            }
+        }
+
         return [
             'code' => (string) $coupon->code,
             'scope' => $scope,

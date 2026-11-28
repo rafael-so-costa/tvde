@@ -13,6 +13,7 @@ export const AUTH_EXPIRED_EVENT=
 interface RetryableRequestConfig
     extends InternalAxiosRequestConfig {
     _csrfRetried?:boolean;
+    _authGeneration?:number;
 }
 
 const api=axios.create({
@@ -24,6 +25,22 @@ const api=axios.create({
         "X-Requested-With":"XMLHttpRequest",
     },
 });
+
+let authGeneration = 0;
+
+export function currentAuthGeneration(): number {
+    return authGeneration;
+}
+
+export function advanceAuthGeneration(): void {
+    authGeneration += 1;
+}
+
+api.interceptors.request.use(config => {
+    const request = config as RetryableRequestConfig;
+    request._authGeneration ??= authGeneration;
+    return config;
+}, undefined, { synchronous: true });
 
 api.interceptors.response.use(
     response=>response,
@@ -68,7 +85,7 @@ api.interceptors.response.use(
             }
         }
 
-        if(status===401){
+        if(status===401 && config?._authGeneration === authGeneration){
             window.dispatchEvent(
                 new CustomEvent(
                     AUTH_EXPIRED_EVENT,

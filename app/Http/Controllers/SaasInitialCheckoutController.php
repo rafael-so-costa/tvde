@@ -50,6 +50,51 @@ class SaasInitialCheckoutController extends Controller
         ]);
     }
 
+    public function quoteCoupon(
+        Request $request,
+        \App\Services\Billing\CouponCheckoutService $coupons
+    ): JsonResponse {
+        $tenantId = $this->authorizedTenant($request);
+
+        $data = $request->validate([
+            'plan_code' => ['required', 'string', 'max:50'],
+            'billing_cycle' => ['required', Rule::in([
+                SaasSubscription::BILLING_MONTHLY,
+                SaasSubscription::BILLING_YEARLY,
+            ])],
+            'coupon_code' => ['required', 'string', 'regex:/\A[A-Za-z0-9_-]{2,64}\z/'],
+            'tenant_id' => ['prohibited'],
+            'subscription_id' => ['prohibited'],
+            'subtotal' => ['prohibited'],
+            'discount' => ['prohibited'],
+            'total' => ['prohibited'],
+        ]);
+
+        $subscription = SaasSubscription::query()
+            ->where('tenant_id', $tenantId)
+            ->firstOrFail();
+
+        $plan = \App\Models\SaasPlan::query()
+            ->where('codigo', $data['plan_code'])
+            ->where('ativo', true)
+            ->first();
+
+        if (!$plan) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'plan_code' => 'Plano indisponivel.',
+            ]);
+        }
+
+        return response()->json([
+            'data' => $coupons->quoteInitialPlan(
+                $subscription,
+                $plan,
+                $data['billing_cycle'],
+                strtoupper($data['coupon_code'])
+            ),
+        ]);
+    }
+
     public function prepare(Request $request): JsonResponse
     {
         $tenantId = $this->authorizedTenant($request);
@@ -72,6 +117,7 @@ class SaasInitialCheckoutController extends Controller
             'saas_plan_id' => ['prohibited'],
             'subscription_id' => ['prohibited'],
             'status' => ['prohibited'],
+            'coupon_code' => ['nullable', 'string', 'regex:/\A[A-Za-z0-9_-]{2,64}\z/'],
             'price_amount' => ['prohibited'],
             'currency' => ['prohibited'],
             'discount' => ['prohibited'],
@@ -83,12 +129,14 @@ class SaasInitialCheckoutController extends Controller
         $charge = $this->checkout->prepare(
             $tenantId,
             $validated['plan_code'],
-            $validated['billing_cycle']
+            $validated['billing_cycle'],
+            $validated['coupon_code'] ?? null
         );
 
         return response()->json([
-            'message' =>
-                'Cobrança preparada. A subscrição continua pendente de pagamento.',
+            'message' => data_get($charge->metadata, 'settlement_kind') === 'free_coupon'
+                ? 'Subscricao ativada com cupao integral. Nenhum pagamento necessario.'
+                : 'Cobranca preparada. A subscricao continua pendente de pagamento.',
             'data' => $this->serializeCharge($charge),
         ], 201);
     }
@@ -117,6 +165,8 @@ class SaasInitialCheckoutController extends Controller
             'id' => $charge->id,
             'number' => $charge->number,
             'status' => $charge->status,
+            'settlement_kind' => data_get($charge->metadata, 'settlement_kind') === 'free_coupon'
+                ? 'free_coupon' : null,
             'subtotal' => $charge->subtotal,
             'discount' => $charge->discount,
             'total' => $charge->total,

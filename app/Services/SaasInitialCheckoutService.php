@@ -44,8 +44,10 @@ class SaasInitialCheckoutService
     public function prepare(
         string $tenantId,
         string $planCode,
-        string $billingCycle
+        string $billingCycle,
+        ?string $couponCode = null
     ): BillingCharge {
+        $couponCode = $couponCode === null ? null : strtoupper(trim($couponCode));
         if (
             ! in_array(
                 $billingCycle,
@@ -64,12 +66,57 @@ class SaasInitialCheckoutService
         return DB::transaction(function () use (
             $tenantId,
             $planCode,
-            $billingCycle
+            $billingCycle,
+            $couponCode
         ): BillingCharge {
+            // Coupon first: same lock order as the reservation service.
+            if ($couponCode !== null) {
+                $coupon = \App\Models\SaasCoupon::query()
+                    ->where('code', $couponCode)->lockForUpdate()->first();
+
+                if (!$coupon) {
+                    throw ValidationException::withMessages([
+                        'coupon_code' => 'Cupao inexistente.',
+                    ]);
+                }
+            }
+
             $subscription = SaasSubscription::query()
                 ->where('tenant_id', $tenantId)
                 ->lockForUpdate()
                 ->firstOrFail();
+
+            // Repeated successful free checkout: return the same settlement.
+            if ($couponCode !== null &&
+                $subscription->status === SaasSubscription::STATUS_ACTIVE &&
+                $subscription->current_period_ends_at?->isFuture()) {
+
+                $settled = BillingCharge::query()
+                    ->where('tenant_id', $tenantId)
+                    ->where('source_type', BillingCharge::SOURCE_SAAS_SUBSCRIPTION)
+                    ->where('source_id', $subscription->id)
+                    ->where('status', BillingCharge::STATUS_PAID)
+                    ->where('metadata->settlement_kind', 'free_coupon')
+                    ->where('metadata->initial_checkout', true)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($settled &&
+                    $settled->paid_at !== null &&
+                    $subscription->current_period_starts_at?->equalTo($settled->paid_at) &&
+                    data_get($settled->metadata, 'initial_coupon_code') === $couponCode &&
+                    data_get($settled->metadata, 'plan_code') === $planCode &&
+                    data_get($settled->metadata, 'billing_cycle') === $billingCycle) {
+
+                    app(\App\Services\Billing\BillingService::class)
+                        ->settleFreeInitialCheckout(
+                            (string) $settled->id,
+                            $couponCode
+                        );
+
+                    return $settled->refresh();
+                }
+            }
 
             if (
                 $subscription->status !==
@@ -122,6 +169,13 @@ class SaasInitialCheckoutService
                     throw ValidationException::withMessages([
                         'checkout' =>
                             'Já existe uma cobrança incompatível. A sua alteração exige um procedimento controlado.',
+                    ]);
+                }
+
+                if ($couponCode !== null &&
+                    data_get($metadata, 'initial_coupon_code') !== $couponCode) {
+                    throw ValidationException::withMessages([
+                        'coupon_code' => 'A cobranca existente foi preparada com outras condicoes.',
                     ]);
                 }
 
@@ -204,7 +258,7 @@ class SaasInitialCheckoutService
                 $end->format('YmdHis'),
             ]);
 
-            return BillingCharge::create([
+            $charge = BillingCharge::create([
                 'tenant_id' => $tenantId,
                 'source_type' =>
                     BillingCharge::SOURCE_SAAS_SUBSCRIPTION,
@@ -237,11 +291,56 @@ class SaasInitialCheckoutService
                 'idempotency_key' => $idempotency,
                 'metadata' => [
                     'initial_checkout' => true,
+                    'initial_coupon_code' => $couponCode,
                     'plan_id' => $plan->id,
                     'plan_code' => $plan->codigo,
                     'billing_cycle' => $billingCycle,
                 ],
             ]);
-        });
+
+            if ($couponCode === null) {
+                return $charge;
+            }
+
+            if (!config('billing.coupons.enabled', false)) {
+                throw ValidationException::withMessages([
+                    'coupon_code' => 'Os cupoes estao desativados.',
+                ]);
+            }
+
+            try {
+                $reservation = app(\App\Services\Billing\CouponReservationService::class)
+                    ->reserveForCharge($couponCode, (string) $charge->id);
+            } catch (\InvalidArgumentException $exception) {
+                throw ValidationException::withMessages([
+                    'coupon_code' => $exception->getMessage(),
+                ]);
+            }
+
+            if ((string) $reservation->subtotal_amount ===
+                (string) $reservation->discount_amount) {
+
+                app(\App\Services\Billing\BillingService::class)
+                    ->settleFreeInitialCheckout(
+                        (string) $charge->id,
+                        $couponCode
+                    );
+
+                return $charge->refresh();
+            }
+
+            app(\App\Services\Billing\CouponChargeBindingService::class)
+                ->bind((string) $reservation->id, (string) $charge->id);
+
+            $charge->refresh();
+
+            if ((float) $charge->total < 0.01) {
+                throw ValidationException::withMessages([
+                    'coupon_code' => 'O pagamento Multibanco exige um total positivo.',
+                ]);
+            }
+
+            return $charge;
+        }, 3);
     }
 }

@@ -281,6 +281,8 @@ test(
 
         couponCheckoutCoupon([
             'discount_value' => '100.00',
+            'max_redemptions' => 1,
+            'max_per_customer' => 1,
         ]);
 
         $this->postJson(
@@ -605,3 +607,39 @@ test(
         Http::assertSentCount(2);
     }
 );
+
+test('r31c cupao integral legado inseguro e recusado sem pagamento', function (): void {
+    couponCheckoutLogin($this);
+
+    config()->set('billing.coupons.enabled', true);
+
+    $subscription = couponCheckoutSubscription();
+
+    couponCheckoutCoupon([
+        'discount_value' => '100.00',
+        'max_redemptions' => null,
+        'max_per_customer' => null,
+    ]);
+
+    $this->postJson(
+        '/api/backoffice/faturacao/cupoes/cotacao',
+        couponCheckoutPayload($subscription->id)
+    )
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['coupon_code']);
+
+    $this->postJson(
+        '/api/backoffice/faturacao/cupoes/emitir',
+        couponCheckoutPayload($subscription->id)
+    )
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['coupon_code']);
+
+    expect(BillingPayment::count())->toBe(0);
+
+    expect(
+        \App\Models\SaasCouponRedemption::count()
+    )->toBe(0);
+
+    Http::assertNothingSent();
+});

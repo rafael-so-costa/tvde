@@ -170,7 +170,111 @@ class SaasRenewalService
         ];
     }
 
+    public function quoteFreeRenewal(
+        string $tenantId,
+        string $code
+    ): array {
+        $code = strtoupper(trim($code));
+
+        if (!config('billing.coupons.enabled', false) ||
+            !preg_match('/\A[A-Z0-9_-]{2,64}\z/', $code)) {
+
+            throw ValidationException::withMessages([
+                'coupon_code' => 'Cupao invalido ou modulo desativado.',
+            ]);
+        }
+
+        $subscription = SaasSubscription::query()
+            ->where('tenant_id', $tenantId)
+            ->firstOrFail();
+
+        $now = now();
+        $end = $subscription->current_period_ends_at;
+        $trial = $subscription->trial_ends_at;
+
+        $eligible = match ($subscription->status) {
+            SaasSubscription::STATUS_ACTIVE =>
+                $end !== null && $end->lte($now),
+
+            SaasSubscription::STATUS_PAST_DUE =>
+                $end !== null
+                    ? $end->lte($now)
+                    : ($trial !== null && $trial->lte($now)),
+
+            SaasSubscription::STATUS_TRIALING =>
+                $trial !== null && $trial->lte($now),
+
+            default => false,
+        };
+
+        if (!$eligible ||
+            $end?->gt($now) ||
+            $subscription->cancels_at !== null ||
+            $subscription->canceled_at !== null ||
+            !in_array($subscription->billing_cycle, [
+                SaasSubscription::BILLING_MONTHLY,
+                SaasSubscription::BILLING_YEARLY,
+            ], true)) {
+
+            throw ValidationException::withMessages([
+                'subscription' =>
+                    'Esta subscricao nao permite renovacao gratuita.',
+            ]);
+        }
+
+        if (BillingCharge::query()
+            ->where('source_type', BillingCharge::SOURCE_SAAS_SUBSCRIPTION)
+            ->where('source_id', $subscription->id)
+            ->where('status', BillingCharge::STATUS_PENDING)
+            ->exists()) {
+
+            throw ValidationException::withMessages([
+                'coupon_code' => 'Existe uma cobranca pendente.',
+            ]);
+        }
+
+        $price = $subscription->price_amount;
+
+        if ($price === null || (float) $price <= 0) {
+            $plan = $subscription->plan()->firstOrFail();
+
+            $price = $subscription->billing_cycle ===
+                SaasSubscription::BILLING_YEARLY
+                ? $plan->price_yearly
+                : $plan->price_monthly;
+        }
+
+        // A cotacao nao cria cobrancas nem reservas.
+        // A confirmacao valida novamente todos os dados.
+        return app(\App\Services\Billing\CouponCheckoutService::class)
+            ->quoteFreeRenewal(
+                $subscription,
+                $code,
+                (string) $price
+            );
+    }
+
     public function issue(string $tenantId): BillingPayment
+    {
+        return $this->issueWithLock($tenantId, null);
+    }
+
+    /** Internal operation; no public route is added by R3.3B.1. */
+    public function issueFreeRenewal(string $tenantId, string $code): BillingPayment
+    {
+        $code = strtoupper(trim($code));
+
+        if (!config('billing.coupons.enabled', false) ||
+            !preg_match('/\A[A-Z0-9_-]{2,64}\z/', $code)) {
+            throw ValidationException::withMessages([
+                'coupon_code' => 'Cupao invalido ou modulo desativado.',
+            ]);
+        }
+
+        return $this->issueWithLock($tenantId, $code);
+    }
+
+    private function issueWithLock(string $tenantId, ?string $freeCouponCode): BillingPayment
     {
         $connection = DB::connection();
         $driver = $connection->getDriverName();
@@ -182,10 +286,11 @@ class SaasRenewalService
 
         $locked = false;
 
-        if ($driver === 'mysql') {
+        if (in_array($driver, ['mysql', 'mariadb'], true)) {
             $result = $connection->selectOne(
                 'SELECT GET_LOCK(?, 10) AS acquired',
-                [$lockName]
+                [$lockName],
+                false
             );
 
             if ((int) ($result->acquired ?? 0) !== 1) {
@@ -205,6 +310,13 @@ class SaasRenewalService
         }
 
         try {
+            if ($freeCouponCode !== null) {
+                return DB::transaction(
+                    fn (): BillingPayment => $this->prepareFreeRenewal($tenantId, $freeCouponCode),
+                    3
+                );
+            }
+
             $charge = DB::transaction(function () use (
                 $tenantId
             ): BillingCharge {
@@ -220,10 +332,95 @@ class SaasRenewalService
             if ($locked) {
                 $connection->selectOne(
                     'SELECT RELEASE_LOCK(?) AS released',
-                    [$lockName]
+                    [$lockName],
+                    false
                 );
             }
         }
+    }
+
+    private function prepareFreeRenewal(string $tenantId, string $code): BillingPayment
+    {
+        $coupon = \App\Models\SaasCoupon::query()
+            ->where('code', $code)->lockForUpdate()->first();
+
+        if (!$coupon) {
+            throw ValidationException::withMessages([
+                'coupon_code' => 'Cupao inexistente.',
+            ]);
+        }
+
+        $subscription = SaasSubscription::query()
+            ->where('tenant_id', $tenantId)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        // A repeat of the current successful renewal must not extend access again.
+        if ($subscription->status === SaasSubscription::STATUS_ACTIVE &&
+            $subscription->current_period_ends_at?->isFuture()) {
+
+            $settled = BillingCharge::query()
+                ->where('tenant_id', $tenantId)
+                ->where('source_type', BillingCharge::SOURCE_SAAS_SUBSCRIPTION)
+                ->where('source_id', $subscription->id)
+                ->where('status', BillingCharge::STATUS_PAID)
+                ->where('metadata->settlement_kind', 'free_coupon')
+                ->where('metadata->renewal', true)
+                ->where('metadata->renewal_coupon_code', $code)
+                ->lockForUpdate()
+                ->first();
+
+            if ($settled && $settled->paid_at !== null &&
+                $subscription->current_period_starts_at?->equalTo($settled->paid_at)) {
+
+                return $this->billing->settleFreeRenewal(
+                    (string) $settled->id,
+                    $code
+                );
+            }
+        }
+
+        if ($this->mode($subscription) !== 'renewal') {
+            throw ValidationException::withMessages([
+                'subscription' => 'Esta subscricao nao permite renovacao gratuita.',
+            ]);
+        }
+
+        // Do not replace pending obligations or previously issued references.
+        $pending = BillingCharge::query()
+            ->where('source_type', BillingCharge::SOURCE_SAAS_SUBSCRIPTION)
+            ->where('source_id', $subscription->id)
+            ->where('status', BillingCharge::STATUS_PENDING)
+            ->lockForUpdate()
+            ->first(['id']);
+
+        if ($pending !== null) {
+            throw ValidationException::withMessages([
+                'coupon_code' => 'Existe uma cobranca pendente. Nao e permitido aplicar o cupao retroativamente.',
+            ]);
+        }
+
+        $charge = $this->prepareCharge($tenantId);
+
+        if ($charge->status !== BillingCharge::STATUS_PENDING ||
+            data_get($charge->metadata, 'renewal') !== true) {
+
+            throw ValidationException::withMessages([
+                'coupon_code' => 'Cobranca de renovacao incompativel.',
+            ]);
+        }
+
+        $charge->metadata = array_merge(
+            $charge->metadata ?? [],
+            ['renewal_coupon_code' => $code]
+        );
+
+        $charge->save();
+
+        return $this->billing->settleFreeRenewal(
+            (string) $charge->id,
+            $code
+        );
     }
 
     private function prepareCharge(
@@ -288,6 +485,7 @@ class SaasRenewalService
         if ($previous && $previous->status === BillingCharge::STATUS_PENDING) {
             $payment = $previous->payments()
                 ->where('status', BillingPayment::STATUS_PENDING)
+                ->lockForUpdate()
                 ->latest()
                 ->first();
 

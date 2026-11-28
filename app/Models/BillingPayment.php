@@ -31,6 +31,8 @@ class BillingPayment extends Model
     public const METHOD_MULTIBANCO =
         'multibanco';
 
+    protected $hidden = ['pending_charge_key'];
+
     protected $fillable = [
         'billing_charge_id',
         'provider',

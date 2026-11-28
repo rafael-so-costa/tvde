@@ -77,6 +77,13 @@ final class CouponChargeBindingService
                 );
             }
 
+            $charge = BillingCharge::query()
+                ->lockForUpdate()
+                ->findOrFail($chargeId);
+
+            $hasPayment = $charge->payments()
+                ->lockForUpdate()->first(['id']) !== null;
+
             $record = SaasCouponRedemption::query()
                 ->lockForUpdate()
                 ->findOrFail($redemptionId);
@@ -90,10 +97,6 @@ final class CouponChargeBindingService
                     'Reserva alterada durante a operacao.'
                 );
             }
-
-            $charge = BillingCharge::query()
-                ->lockForUpdate()
-                ->findOrFail($chargeId);
 
             $purchaseKey = data_get(
                 $record->metadata,
@@ -262,13 +265,13 @@ final class CouponChargeBindingService
             // Mesmo pagamentos falhados ou cancelados
             // impedem mudar o preco da cobranca.
             if (
-                $charge->payments()->exists() ||
+                $hasPayment ||
                 SaasCouponRedemption::query()
                     ->where(
                         'billing_charge_id',
                         $charge->id
                     )
-                    ->exists()
+                    ->lockForUpdate()->first(['id']) !== null
             ) {
                 $this->reject(
                     'Cobranca ja utilizada ou com pagamentos emitidos.'
@@ -336,7 +339,7 @@ final class CouponChargeBindingService
                             'status',
                             BillingCharge::STATUS_PAID
                         )
-                        ->exists();
+                        ->lockForUpdate()->first(['id']) !== null;
                 } else {
                     $previous = AdOrder::query()
                         ->where(
@@ -347,7 +350,7 @@ final class CouponChargeBindingService
                             'status',
                             AdOrder::STATUS_PAID
                         )
-                        ->exists();
+                        ->lockForUpdate()->first(['id']) !== null;
                 }
 
                 if ($previous) {

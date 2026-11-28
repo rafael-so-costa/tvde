@@ -144,15 +144,7 @@ class BackofficeLatePaymentController extends Controller
                 $data,
                 $request
             ): BillingPayment {
-                $payment = BillingPayment::query()
-                    ->lockForUpdate()
-                    ->findOrFail($id);
-
-                $charge = BillingCharge::query()
-                    ->lockForUpdate()
-                    ->findOrFail(
-                        $payment->billing_charge_id
-                    );
+                [$payment, $charge] = \App\Services\Billing\BillingService::lockPaymentContext($id);
 
                 $payment->setRelation(
                     'charge',

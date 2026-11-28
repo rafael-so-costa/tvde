@@ -19,6 +19,8 @@ final class SaasCouponRedemption extends Model
 
     protected $table = 'saas_coupon_redemptions';
 
+    protected $hidden = ['full_coupon_key'];
+
     protected $fillable = [
         'saas_coupon_id',
         'customer_type',

@@ -272,6 +272,77 @@ final class CouponBillingCycleReservationTest extends TestCase
         );
     }
 
+    private function assertR34bRetryRejected(array $changes): void
+    {
+        $this->coupon();
+        [$first] = $this->twoCycles();
+        $record = $this->reserve($first);
+
+        DB::table('billing_charges')->where('id', $first)->update($changes);
+        $chargeBefore = BillingCharge::findOrFail($first)->getAttributes();
+        $recordBefore = $record->fresh()->getAttributes();
+
+        try {
+            $this->reserve($first);
+            self::fail('Invalid reservation retry accepted.');
+        } catch (ValidationException $exception) {
+            self::assertSame($chargeBefore, BillingCharge::findOrFail($first)->getAttributes());
+            self::assertSame($recordBefore, $record->fresh()->getAttributes());
+            self::assertSame(1, SaasCouponRedemption::count());
+        }
+    }
+
+    public function test_r34b_retry_rejects_changed_tenant(): void
+    {
+        $this->assertR34bRetryRejected([
+            'tenant_id' => (string) Str::uuid(),
+        ]);
+    }
+
+    public function test_r34b_retry_rejects_changed_period_identity(): void
+    {
+        $this->assertR34bRetryRejected([
+            'idempotency_key' => 'invalid-period',
+        ]);
+    }
+
+    public function test_r34b_retry_rejects_terminal_charge(): void
+    {
+        $this->assertR34bRetryRejected([
+            'status' => BillingCharge::STATUS_PAID,
+        ]);
+    }
+
+    public function test_r34b_bound_pending_retry_remains_idempotent(): void
+    {
+        $this->coupon();
+        [$first] = $this->twoCycles();
+
+        $record = $this->reserve($first);
+
+        $bound = $this->binding->bind(
+            $record->id,
+            $first,
+            $this->at
+        );
+
+        $chargeBefore = BillingCharge::findOrFail(
+            $first
+        )->getAttributes();
+
+        $again = $this->reserve($first);
+
+        self::assertSame($bound->id, $again->id);
+        self::assertSame($first, $again->billing_charge_id);
+
+        self::assertSame(
+            $chargeBefore,
+            BillingCharge::findOrFail($first)->getAttributes()
+        );
+
+        self::assertSame(1, SaasCouponRedemption::count());
+    }
+
     public function test_repeating_same_charge_is_idempotent(): void
     {
         $this->coupon();

@@ -70,6 +70,8 @@ final class BackofficeCouponController extends Controller
         $data = $this->validated($request);
         $data['enabled'] = (bool) ($data['enabled'] ?? false);
         $data['first_payment_only'] = (bool) ($data['first_payment_only'] ?? true);
+        $this->assertFullPercentageSingleUse($data);
+
         $coupon = SaasCoupon::create($data);
 
         return response()->json([
@@ -104,6 +106,34 @@ final class BackofficeCouponController extends Controller
                 'max_redemptions', 'max_per_customer', 'starts_at', 'expires_at',
             ]), $data);
             $this->assertTerms($candidate);
+            $this->assertFullPercentageSingleUse($candidate);
+
+            // R3.2B: uma utilizacao integral consumida nunca pode ser reutilizada.
+            if ((int) ($candidate['max_redemptions'] ?? 0) !== 1 ||
+                (int) ($candidate['max_per_customer'] ?? 0) !== 1) {
+
+                $full = $coupon->redemptions()
+                    ->where('status', SaasCouponRedemption::STATUS_REDEEMED)
+                    ->where('subtotal_amount', '>', 0)
+                    ->whereColumn('subtotal_amount', 'discount_amount')
+                    ->lockForUpdate()
+                    ->first(['id']);
+
+                if ($full !== null) {
+
+                    $errors = [];
+
+                    foreach (['max_redemptions', 'max_per_customer'] as $field) {
+
+                        if ((int) ($candidate[$field] ?? 0) !== 1) {
+                            $errors[$field] =
+                                'Cupao integral consumido: limite de uma utilizacao permanente.';
+                        }
+                    }
+
+                    throw ValidationException::withMessages($errors);
+                }
+            }
 
             $active = $coupon->redemptions()
                 ->where(function ($query): void {
@@ -162,6 +192,9 @@ final class BackofficeCouponController extends Controller
                 'billing_charge_id' => $r->billing_charge_id,
                 'subtotal_amount' => (string) $r->subtotal_amount,
                 'discount_amount' => (string) $r->discount_amount,
+                'settlement_kind' => $r->status === SaasCouponRedemption::STATUS_REDEEMED &&
+                    data_get($r->metadata, 'settlement_kind') === 'free_coupon'
+                    ? 'free_coupon' : null,
                 'currency' => $r->currency,
                 'reserved_until' => $r->reserved_until?->toIso8601String(),
                 'redeemed_at' => $r->redeemed_at?->toIso8601String(),
@@ -242,6 +275,41 @@ final class BackofficeCouponController extends Controller
             'discount_type', 'discount_value', 'starts_at', 'expires_at',
         ]), $data));
         return $data;
+    }
+
+    /**
+     * Cupoes percentuais integrais exigem uma unica
+     * utilizacao global e uma unica utilizacao por cliente.
+     *
+     * Descontos fixos que resultem em zero serao tratados
+     * pela elegibilidade da compra, usando o subtotal real.
+     *
+     * Esta regra nao autoriza liquidacoes gratuitas.
+     */
+    private function assertFullPercentageSingleUse(array $data): void
+    {
+        if (
+            ($data['discount_type'] ?? null) !== SaasCoupon::TYPE_PERCENTAGE ||
+            (float) ($data['discount_value'] ?? 0) !== 100.0
+        ) {
+            return;
+        }
+
+        $errors = [];
+
+        if ((int) ($data['max_redemptions'] ?? 0) !== 1) {
+            $errors['max_redemptions'] =
+                'Cupoes de 100% exigem limite global de uma utilizacao.';
+        }
+
+        if ((int) ($data['max_per_customer'] ?? 0) !== 1) {
+            $errors['max_per_customer'] =
+                'Cupoes de 100% exigem limite de uma utilizacao por cliente.';
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
     }
 
     private function assertTerms(array $data): void

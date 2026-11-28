@@ -1,6 +1,9 @@
 <?php
 
 return [
+    'coupons' => [
+        'enabled' => filter_var(env('BILLING_COUPONS_ENABLED', false), FILTER_VALIDATE_BOOL),
+    ],
     'payment_due_days' => (int) env(
         'BILLING_PAYMENT_DUE_DAYS',
         7

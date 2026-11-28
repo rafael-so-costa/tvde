@@ -19,13 +19,7 @@ class IfthenpayLatePaymentService
     ): void {
         $created = DB::transaction(
             function () use ($payment, $evidence): bool {
-                $locked = BillingPayment::query()
-                    ->lockForUpdate()
-                    ->findOrFail($payment->id);
-
-                $charge = BillingCharge::query()
-                    ->lockForUpdate()
-                    ->findOrFail($locked->billing_charge_id);
+                [$locked, $charge] = BillingService::lockPaymentContext($payment->id);
 
                 if (!$this->eligible($locked, $charge)) {
                     throw ValidationException::withMessages([
@@ -114,13 +108,7 @@ class IfthenpayLatePaymentService
 
                 $updated = DB::transaction(
                     function () use ($payment): bool {
-                        $locked = BillingPayment::query()
-                            ->lockForUpdate()
-                            ->findOrFail($payment->id);
-
-                        $charge = BillingCharge::query()
-                            ->lockForUpdate()
-                            ->findOrFail($locked->billing_charge_id);
+                        [$locked, $charge] = BillingService::lockPaymentContext($payment->id);
 
                         if (!$this->eligible($locked, $charge)) {
                             return false;

@@ -18,4 +18,14 @@ Route::middleware([
             '/referencia',
             [SaasRenewalController::class, 'issue']
         )->middleware('throttle:10,1');
+
+        Route::post(
+            '/cupao/cotacao',
+            [SaasRenewalController::class, 'couponQuote']
+        )->middleware('throttle:10,1');
+
+        Route::post(
+            '/cupao/ativar',
+            [SaasRenewalController::class, 'couponActivate']
+        )->middleware('throttle:10,1');
     });
