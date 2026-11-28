@@ -56,13 +56,16 @@ return new class extends Migration {
         }
 
         // MySQL/MariaDB unique indexes allow multiple NULL values.
+        $mariaDb = $this->isMariaDb();
+        $chargeKey = $mariaDb ? 'RTRIM(billing_charge_id)' : 'billing_charge_id';
+        $couponKey = $mariaDb ? 'RTRIM(saas_coupon_id)' : 'saas_coupon_id';
 
         $this->installKey(
             'billing_payments',
             'pending_charge_key',
             'bp_one_pending_uq',
             "CASE WHEN status = 'pending'
-                  THEN billing_charge_id ELSE NULL END"
+                  THEN {$chargeKey} ELSE NULL END"
         );
 
         $this->installKey(
@@ -72,8 +75,16 @@ return new class extends Migration {
             "CASE WHEN status = 'redeemed'
                   AND subtotal_amount > 0
                   AND subtotal_amount = discount_amount
-                  THEN saas_coupon_id ELSE NULL END"
+                  THEN {$couponKey} ELSE NULL END"
         );
+    }
+
+    private function isMariaDb(): bool
+    {
+        $connection = DB::connection();
+
+        return $connection->getDriverName() === 'mariadb' ||
+            stripos((string) $connection->getPdo()->getAttribute(\PDO::ATTR_SERVER_VERSION), 'MariaDB') !== false;
     }
 
     private function installKey(
@@ -95,11 +106,13 @@ return new class extends Migration {
             );
         }
 
+        $algorithm = $this->isMariaDb() ? ', ALGORITHM=COPY' : '';
+
         DB::statement(
             "ALTER TABLE `{$table}`
              ADD COLUMN `{$column}` VARCHAR(36)
              GENERATED ALWAYS AS ({$expression}) VIRTUAL,
-             ADD UNIQUE INDEX `{$index}` (`{$column}`)"
+             ADD UNIQUE INDEX `{$index}` (`{$column}`){$algorithm}"
         );
     }
 
@@ -117,6 +130,8 @@ return new class extends Migration {
         if (!in_array($driver, ['mysql', 'mariadb'], true)) {
             throw new RuntimeException('Unsupported billing database driver.');
         }
+
+        $algorithm = $this->isMariaDb() ? ', ALGORITHM=COPY' : '';
 
         foreach ([
             [
@@ -138,7 +153,7 @@ return new class extends Migration {
                 DB::statement(
                     "ALTER TABLE `{$table}`
                      DROP INDEX `{$index}`,
-                     DROP COLUMN `{$column}`"
+                     DROP COLUMN `{$column}`{$algorithm}"
                 );
 
             } elseif (
