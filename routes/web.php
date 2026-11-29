@@ -44,7 +44,7 @@ Route::post('/registar', [SaasRegistrationController::class, 'store'])
 Route::view('/login', 'app')->name('login');
 
 Route::post('/login', [AuthController::class, 'login'])
-    ->middleware(['guest', 'throttle:30,1'])
+    ->middleware(['guest', 'throttle:300,1'])
     ->name('login.store');
 
 Route::post('/logout', [AuthController::class, 'logout'])
@@ -54,7 +54,7 @@ Route::post('/logout', [AuthController::class, 'logout'])
 Route::view('/onboarding', 'app')
     ->name('app.onboarding');
 
-Route::get('/{path?}', fn() => view('app'))
+Route::get('/{path?}', fn () => view('app'))
     ->where(
         'path',
         '^(?!api(?:/|$)|sanctum(?:/|$)|up$).*$'

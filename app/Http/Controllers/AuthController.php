@@ -15,6 +15,10 @@ class AuthController extends Controller
 
     private const LOGIN_DECAY_SECONDS = 300;
 
+    private const MAX_LOGIN_FAILURES_PER_IP = 100;
+
+    private const IP_DECAY_SECONDS = 600;
+
     public function login(LoginRequest $request): JsonResponse
     {
         $credentials = [
@@ -24,17 +28,25 @@ class AuthController extends Controller
         ];
 
         $throttleKey = $this->throttleKey($request);
+        $ipKey = 'login-falhas-ip|'.$request->ip();
 
-        if (RateLimiter::tooManyAttempts($throttleKey, self::MAX_LOGIN_ATTEMPTS)) {
-            $seconds = RateLimiter::availableIn($throttleKey);
+        if (
+            RateLimiter::tooManyAttempts($throttleKey, self::MAX_LOGIN_ATTEMPTS)
+            || RateLimiter::tooManyAttempts($ipKey, self::MAX_LOGIN_FAILURES_PER_IP)
+        ) {
+            $seconds = max(
+                RateLimiter::availableIn($throttleKey),
+                RateLimiter::availableIn($ipKey)
+            );
 
             return response()->json([
                 'message' => "Demasiadas tentativas de acesso. Tente novamente em {$seconds} segundos.",
             ], 429)->header('Retry-After', (string) $seconds);
         }
 
-        if (!Auth::attempt($credentials, $request->boolean('remember'))) {
+        if (! Auth::attempt($credentials, $request->boolean('remember'))) {
             RateLimiter::hit($throttleKey, self::LOGIN_DECAY_SECONDS);
+            RateLimiter::hit($ipKey, self::IP_DECAY_SECONDS);
 
             return response()->json([
                 'message' => 'E-mail ou senha inválidos.',

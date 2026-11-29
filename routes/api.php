@@ -4,7 +4,10 @@ use App\Http\Controllers\AlertController;
 use App\Http\Controllers\AluguerController;
 use App\Http\Controllers\AuditoriaController;
 use App\Http\Controllers\AuthController;
-use App\Http\Controllers\BackofficeEmailController;
+use App\Http\Controllers\Backoffice\BackofficeConteudoBuscaController;
+use App\Http\Controllers\Backoffice\BackofficeConteudoController;
+use App\Http\Controllers\Backoffice\BackofficeConteudoDashboardController;
+use App\Http\Controllers\Backoffice\BackofficeSeoController;
 use App\Http\Controllers\BackofficeBillingController;
 use App\Http\Controllers\BackofficeBillingPaymentController;
 use App\Http\Controllers\BackofficeChatController;
@@ -18,10 +21,7 @@ use App\Http\Controllers\BackofficeCrmPipelineController;
 use App\Http\Controllers\BackofficeCrmProspectController;
 use App\Http\Controllers\BackofficeCrmTagController;
 use App\Http\Controllers\BackofficeDashboardController;
-use App\Http\Controllers\Backoffice\BackofficeConteudoController;
-use App\Http\Controllers\Backoffice\BackofficeConteudoBuscaController;
-use App\Http\Controllers\Backoffice\BackofficeConteudoDashboardController;
-use App\Http\Controllers\Backoffice\BackofficeSeoController;
+use App\Http\Controllers\BackofficeEmailController;
 use App\Http\Controllers\BackofficeHelpCategoryController;
 use App\Http\Controllers\BackofficeHelpCenterController;
 use App\Http\Controllers\BackofficeHelpdeskController;
@@ -64,10 +64,10 @@ use App\Http\Controllers\MotoristaFotoController;
 use App\Http\Controllers\MultaController;
 use App\Http\Controllers\MyAccountController;
 use App\Http\Controllers\NotificationPreferenceController;
+use App\Http\Controllers\PasswordResetController;
 use App\Http\Controllers\PecaController;
 use App\Http\Controllers\PerfilTemplateController;
 use App\Http\Controllers\PortalIdentityController;
-use App\Http\Controllers\PasswordResetController;
 use App\Http\Controllers\ProprietarioAccountController;
 use App\Http\Controllers\ProprietarioController;
 use App\Http\Controllers\ProprietarioDashboardController;
@@ -94,7 +94,7 @@ Route::post('/assinaturas/remotas/{token}/confirmar', [RemoteSignatureController
     ->whereUuid('token')
     ->middleware('throttle:5,1');
 Route::post('/expediente/publico/marcar', [ExpedientePublicController::class, 'marcar'])
-    ->middleware('throttle:10,1');
+    ->middleware('throttle:300,1');
 Route::get('/manutencoes/aprovacoes/{token}', [ManutencaoController::class, 'showAprovacaoPublica'])->middleware('throttle:30,1');
 Route::post('/manutencoes/aprovacoes/{token}/responder', [ManutencaoController::class, 'responderAprovacaoPublica'])->middleware('throttle:10,1');
 Route::get('/funcionario-convites/{token}', [FuncionarioInvitationController::class, 'show'])
@@ -197,16 +197,15 @@ Route::middleware('auth:sanctum')->group(function () {
                 '[A-Za-z0-9_-]+'
             );
 
-
             Route::post(
                 '/seo/assets',
                 [BackofficeSeoController::class, 'uploadAsset']
             );
-                        Route::get(
+            Route::get(
                 '/conteudo/dashboard',
                 BackofficeConteudoDashboardController::class
             );
-Route::get(
+            Route::get(
                 '/conteudo/resumo',
                 [BackofficeConteudoController::class, 'summary']
             );
@@ -223,7 +222,7 @@ Route::get(
                 '/conteudo/buscas/{id}/pauta',
                 [BackofficeConteudoBuscaController::class, 'createDraft']
             )->whereUuid('id');
-Route::get(
+            Route::get(
                 '/conteudo/categorias',
                 [BackofficeConteudoController::class, 'categories']
             );
@@ -756,7 +755,7 @@ Route::get(
     Route::delete('/tenant-context', [TenantContextController::class, 'clear']);
 
     Route::middleware('tenant')->group(function () {
-        require __DIR__ . '/financeiro.php';
+        require __DIR__.'/financeiro.php';
 
         Route::get(
             '/onboarding/progresso',
@@ -1225,11 +1224,11 @@ Route::get(
                 [ChecklistRecordController::class, 'index']
             );
 
-                        Route::get(
+            Route::get(
                 '/checklists/options',
                 [ChecklistRecordController::class, 'options']
             );
-Route::get(
+            Route::get(
                 '/checklists/{id}',
                 [ChecklistRecordController::class, 'show']
             )->whereUuid('id');
