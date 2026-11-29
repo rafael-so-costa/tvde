@@ -74,16 +74,23 @@ class SaasSubscriptionService
                 $tenant,
                 $plan
             ): SaasSubscription {
-                $tenant->saas_plan_id =
-                    $plan->id;
+                $subscription = SaasSubscription::query()
+                    ->where('tenant_id', $tenant->id)
+                    ->lockForUpdate()
+                    ->first()
+                    ?? new SaasSubscription([
+                        'tenant_id' => $tenant->id,
+                    ]);
 
+                if ($subscription->exists) {
+                    SaasAdvancePaymentService::guardMutation(
+                        $subscription,
+                        'change_plan'
+                    );
+                }
+
+                $tenant->saas_plan_id = $plan->id;
                 $tenant->save();
-
-                $subscription =
-                    SaasSubscription::query()
-                        ->firstOrNew([
-                            'tenant_id' => $tenant->id,
-                        ]);
 
                 if (! $subscription->exists) {
                     $now = now();
@@ -131,6 +138,15 @@ class SaasSubscriptionService
                 $subscription,
                 $data
             ): SaasSubscription {
+                $subscription = SaasSubscription::query()
+                    ->lockForUpdate()
+                    ->findOrFail($subscription->id);
+
+                SaasAdvancePaymentService::guardMutation(
+                    $subscription,
+                    'update_terms'
+                );
+
                 $previousCycle =
                     $subscription->billing_cycle;
 
@@ -195,6 +211,15 @@ class SaasSubscriptionService
                 $action,
                 $trialDays
             ): SaasSubscription {
+                $subscription = SaasSubscription::query()
+                    ->lockForUpdate()
+                    ->findOrFail($subscription->id);
+
+                SaasAdvancePaymentService::guardMutation(
+                    $subscription,
+                    $action
+                );
+
                 match ($action) {
                     'suspend' => $this->suspend(
                         $subscription

@@ -24,6 +24,7 @@ import type {
 export default function BackofficeBillingOrdersPage() {
     const [search, setSearch] = useState("");
     const [sourceType, setSourceType] = useState("");
+    const [advanceOnly, setAdvanceOnly] = useState(false);
     const [chargeStatus, setChargeStatus] = useState("");
     const [paymentStatus, setPaymentStatus] = useState("");
     const [provider, setProvider] = useState("");
@@ -47,6 +48,7 @@ export default function BackofficeBillingOrdersPage() {
                 "pedidos",
                 deferredSearch,
                 sourceType,
+                advanceOnly,
                 chargeStatus,
                 paymentStatus,
                 provider,
@@ -64,6 +66,8 @@ export default function BackofficeBillingOrdersPage() {
                         "/api/backoffice/faturacao/pedidos",
                         {
                             params: {
+                                advance_only: advanceOnly ? 1 : undefined,
+
                                 q:
                                     deferredSearch ||
                                     undefined,
@@ -129,6 +133,7 @@ export default function BackofficeBillingOrdersPage() {
     function clearFilters(): void {
         setSearch("");
         setSourceType("");
+        setAdvanceOnly(false);
         setChargeStatus("");
         setPaymentStatus("");
         setProvider("");
@@ -198,6 +203,7 @@ export default function BackofficeBillingOrdersPage() {
 
                     <select
                         value={sourceType}
+                        disabled={advanceOnly}
                         onChange={(event) => {
                             setSourceType(
                                 event.target.value,
@@ -216,6 +222,24 @@ export default function BackofficeBillingOrdersPage() {
                             FrotaPRO Ads
                         </option>
                     </select>
+
+                    <label className="flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 px-3 text-sm">
+                        <input
+                            type="checkbox"
+                            checked={advanceOnly}
+                            onChange={event => {
+                                setAdvanceOnly(event.target.checked);
+
+                                if (event.target.checked) {
+                                    setSourceType("saas_subscription");
+                                }
+
+                                resetPage();
+                            }}
+                        />
+
+                        Apenas pagamentos antecipados
+                    </label>
 
                     <select
                         value={chargeStatus}
@@ -400,6 +424,12 @@ export default function BackofficeBillingOrdersPage() {
                     </button>
                 </div>
             </section>
+
+            <p className="text-sm text-slate-500">
+                A situação da referência é informativa.
+                Emissões incertas e pagamentos tardios exigem
+                verificação antes de qualquer regularização.
+            </p>
 
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
                 {query.isLoading ? (
@@ -586,6 +616,26 @@ function OrderRow({
                     {order.description}
                 </div>
 
+                {order.advance_payment && (
+                    <div className="mt-2 space-y-1">
+                        <span className="rounded-full bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-700">
+                            Pagamento antecipado
+                        </span>
+
+                        <div className="text-xs text-slate-500">
+                            Período registado:
+                            {" "}
+                            {order.period_start
+                                ? formatDate(order.period_start)
+                                : "—"}
+                            {" – "}
+                            {order.period_end
+                                ? formatDate(order.period_end)
+                                : "—"}
+                        </div>
+                    </div>
+                )}
+
                 {order.source?.plan && (
                     <div className="mt-1 text-xs text-slate-400">
                         Plano{" "}
@@ -637,6 +687,10 @@ function OrderRow({
                         false
                     }
                 />
+
+                <p className="mt-2 text-xs font-medium text-slate-600">
+                    {order.payment_situation_label}
+                </p>
 
                 {order.payment && (
                     <div className="mt-1 text-xs text-slate-400">

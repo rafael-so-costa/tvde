@@ -134,7 +134,7 @@ data-analytics-content-id="{{ $post->id }}"
                     [&_img]:w-full
                     [&_img]:rounded-2xl
                 ">
-                    {!! $post->conteudo !!}
+                    {!! \App\Support\HtmlSanitizer::clean($post->conteudo) !!}
                 </div>
 
                 @if($post->tags->count())

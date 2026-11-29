@@ -225,7 +225,10 @@ class ResolveTenant
 
         if (
             $method === 'GET' &&
-            $path === 'api/saas/renovacao'
+            in_array($path, [
+                'api/saas/renovacao',
+                'api/saas/renovacao/historico/creditos',
+            ], true)
         ) {
             return true;
         }
@@ -236,6 +239,8 @@ class ResolveTenant
                 'api/saas/renovacao/referencia',
                 'api/saas/renovacao/cupao/cotacao',
                 'api/saas/renovacao/cupao/ativar',
+                'api/saas/renovacao/credito/cotacao',
+                'api/saas/renovacao/credito/confirmar',
             ], true)
         ) {
             return true;

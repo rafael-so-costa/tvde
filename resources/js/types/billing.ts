@@ -118,6 +118,11 @@ export interface BillingPaymentMutationResponse {
 }
 export interface BillingOrderListItem {
     id: string;
+    advance_payment: boolean;
+    payment_situation: string;
+    payment_situation_label: string;
+    period_start: string | null;
+    period_end: string | null;
     number: string;
     source_type:
         | "saas_subscription"

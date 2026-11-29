@@ -1,6 +1,17 @@
 <?php
 
 return [
+    'credits' => [
+        'enabled' => false,
+        'spending_enabled' => false,
+        'partial_enabled' => false,
+    ],
+
+    'advance_payments' => [
+        // Only enabled after integrated settlement validation.
+        'enabled' => false,
+    ],
+
     'coupons' => [
         'enabled' => filter_var(env('BILLING_COUPONS_ENABLED', false), FILTER_VALIDATE_BOOL),
     ],

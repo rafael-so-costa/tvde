@@ -147,10 +147,52 @@ class IfthenpayCallbackController extends Controller
                     'external_id',
                     $payload['request_id']
                 )
-                ->where(
-                    'entity',
-                    $payload['entity']
-                )
+                ->where(function ($query) use ($payload) {
+
+                    $query->where(
+                        'entity',
+                        $payload['entity']
+                    );
+
+                    if (
+                        preg_match(
+                            '/\A[0-9]{5}\z/',
+                            $payload['entity']
+                        )
+                    ) {
+                        $query->orWhere(
+                            function ($recovered) {
+
+                                $recovered
+                                    ->whereNull('entity')
+                                    ->where(
+                                        'status',
+                                        BillingPayment::STATUS_PAID
+                                    )
+                                    ->where(
+                                        'metadata->advance_recovery->source',
+                                        'backoffice_advance_missing_reference'
+                                    )
+                                    ->whereHas(
+                                        'charge',
+                                        fn ($charge) => $charge
+                                            ->where(
+                                                'source_type',
+                                                BillingCharge::SOURCE_SAAS_SUBSCRIPTION
+                                            )
+                                            ->where(
+                                                'status',
+                                                BillingCharge::STATUS_PAID
+                                            )
+                                            ->where(
+                                                'metadata->advance_payment',
+                                                true
+                                            )
+                                    );
+                            }
+                        );
+                    }
+                })
                 ->where(
                     'reference',
                     $payload['reference']
@@ -177,6 +219,32 @@ class IfthenpayCallbackController extends Controller
         ) {
             return $this->reject(
                 'amount_mismatch',
+                $payload
+            );
+        }
+
+        $isMixed = data_get(
+            $payment->charge?->metadata,
+            'credit_settlement.kind'
+        ) === 'partial_credit';
+
+        if (
+            $isMixed &&
+            (
+                $this->queryString($request, 'entity') !== $payload['entity'] ||
+                $this->queryString($request, 'reference') !== $payload['reference'] ||
+                !in_array(
+                    $payment->status,
+                    [
+                        BillingPayment::STATUS_PENDING,
+                        BillingPayment::STATUS_PAID,
+                    ],
+                    true
+                )
+            )
+        ) {
+            return $this->reject(
+                'mixed_payment_requires_review',
                 $payload
             );
         }
@@ -250,6 +318,8 @@ class IfthenpayCallbackController extends Controller
                 ->confirmPaid(
                     $payment,
                     [
+                        ...($isMixed ? ['source' => 'ifthenpay_callback'] : []),
+
                         'received_at' =>
                             now()
                                 ->toIso8601String(),

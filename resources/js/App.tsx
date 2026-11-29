@@ -15,6 +15,10 @@ import ProprietarioShell from "./layouts/ProprietarioShell";
 
 
 
+const SaasSubscriptionPage = lazy(
+    () => import("./pages/SaasSubscriptionPage"),
+);
+
 const SaasRenewalPage = lazy(
     () => import("./pages/SaasRenewalPage"),
 );
@@ -244,6 +248,10 @@ const ChatPage = lazy(
 const ConfiguracoesPage = lazy(
     () => import("./pages/ConfiguracoesPage"),
 );
+const FinanceiroPage = lazy(
+    () => import("./pages/FinanceiroPage"),
+);
+
 const RelatoriosPage = lazy(
     () => import("./pages/RelatoriosPage"),
 );
@@ -543,6 +551,12 @@ export default function App() {
                         <Route path="renovacao" element={<SaasRenewalPage />} />
 
                         <Route element={<AppShell />}>
+
+                            <Route
+                                path="financeiro"
+                                element={<FinanceiroPage />}
+                            />
+
                             <Route
                                 path="helpdesk"
                                 element={<HelpdeskPage mode="tenant" />}
@@ -576,6 +590,11 @@ export default function App() {
                             />
 
                             <Route path="painel" element={<DashboardPage />} />
+
+                            <Route
+                                path="minha-subscricao"
+                                element={<SaasSubscriptionPage />}
+                            />
 
                             <Route
                                 path="minha-conta"

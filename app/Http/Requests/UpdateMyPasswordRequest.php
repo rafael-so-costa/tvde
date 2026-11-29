@@ -25,7 +25,7 @@ class UpdateMyPasswordRequest extends FormRequest
                 'required',
                 'string',
                 'confirmed',
-                Password::min(8),
+                Password::defaults(),
             ],
 
             'user_id'=>['prohibited'],

@@ -11,9 +11,14 @@ import {
 } from "lucide-react";
 import axios from "axios";
 import { useAuth } from "../contexts/AuthContext";
+import { useTenant } from "../contexts/TenantContext";
+
+const wait = (milliseconds: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 
 function AuthenticatedLoginRedirect({ fallback }: { fallback: string }) {
     const navigate = useNavigate();
+    const { refreshTenant } = useTenant();
 
     useEffect(() => {
         let active = true;
@@ -21,6 +26,8 @@ function AuthenticatedLoginRedirect({ fallback }: { fallback: string }) {
         async function redirect() {
             let destination = fallback;
             try {
+                // Define a organização da sessão antes de pedir o destino do portal.
+                await Promise.race([refreshTenant(), wait(8000)]);
                 destination = (await resolvePortalDestination(fallback)) || fallback;
             } catch {
                 // Mantem o destino do perfil se a consulta do portal falhar.

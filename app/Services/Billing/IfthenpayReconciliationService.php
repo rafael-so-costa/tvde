@@ -70,6 +70,7 @@ class IfthenpayReconciliationService
                 ->whereNotNull(
                     'reference'
                 )
+                ->with('charge')
                 ->oldest(
                     'created_at'
                 )
@@ -88,7 +89,36 @@ class IfthenpayReconciliationService
         foreach ($payments as $payment) {
             $result['checked']++;
 
+            $mixed = data_get(
+                $payment->charge?->metadata,
+                'credit_settlement.kind'
+            ) === 'partial_credit';
+
             try {
+
+                if ($mixed) {
+
+                    $evidence = $this->mixedEvidence(
+                        $payment,
+                        $backofficeKey
+                    );
+
+                    if ($evidence === null) {
+                        $result['pending']++;
+
+                        continue;
+                    }
+
+                    $this->billing->confirmPaid(
+                        $payment,
+                        $evidence
+                    );
+
+                    $result['confirmed']++;
+
+                    continue;
+                }
+
                 if (
                     ! $this->isPaid(
                         $payment,
@@ -144,14 +174,431 @@ class IfthenpayReconciliationService
                                 ->provider_reference,
 
                         'message' =>
-                            $exception
-                                ->getMessage(),
+                            $mixed
+                                ? $exception::class
+                                : $exception->getMessage(),
                     ]
                 );
             }
         }
 
         return $result;
+    }
+
+    /**
+     * Verify a locally registered residual payment.
+     * Empty results are not evidence of cancellation.
+     */
+    private function mixedEvidence(
+        BillingPayment $payment,
+        string $boKey
+    ): ?array {
+        $charge = $payment->charge;
+
+        $hash = self::mixedAccountHash();
+
+        if (
+            !$charge ||
+
+            $charge->status !==
+                \App\Models\BillingCharge::STATUS_PENDING ||
+
+            $charge->source_type !==
+                \App\Models\BillingCharge::SOURCE_SAAS_SUBSCRIPTION ||
+
+            $charge->paid_at ||
+
+            $payment->paid_at ||
+
+            $payment->status !==
+                BillingPayment::STATUS_PENDING ||
+
+            $payment->currency !== 'EUR' ||
+
+            $charge->currency !== 'EUR' ||
+
+            data_get(
+                $charge->metadata,
+                'credit_issuance.state'
+            ) !== 'issued' ||
+
+            data_get(
+                $charge->metadata,
+                'credit_issuance.sandbox'
+            ) !== false ||
+
+            data_get(
+                $charge->metadata,
+                'credit_issuance.mb_key_hash'
+            ) !== $hash ||
+
+            data_get(
+                $payment->metadata,
+                'payment_kind'
+            ) !== 'partial_credit_external' ||
+
+            data_get(
+                $payment->metadata,
+                'mock'
+            ) !== false ||
+
+            data_get(
+                $payment->metadata,
+                'sandbox'
+            ) !== false ||
+
+            $payment->provider_reference !==
+                $charge->number ||
+
+            !preg_match(
+                '/\ASAAS-[A-F0-9]{20}\z/',
+                $charge->number
+            ) ||
+
+            !preg_match(
+                '/\A[A-Za-z0-9_-]{1,255}\z/',
+                (string) $payment->external_id
+            ) ||
+
+            !preg_match(
+                '/\A[0-9]{9}\z/',
+                (string) $payment->reference
+            ) ||
+
+            !preg_match(
+                '/\A[0-9]{5}\z/',
+                (string) $payment->entity
+            )
+        ) {
+            throw new RuntimeException(
+                'Pagamento misto incompatível para reconciliação.'
+            );
+        }
+
+        // Query the original order, not a broad
+        // list of potentially unrelated payments.
+
+        $response = Http::acceptJson()
+            ->asJson()
+            ->timeout(
+                max(
+                    1,
+                    (int) config(
+                        'billing.providers.ifthenpay.reconciliation_timeout',
+                        15
+                    )
+                )
+            )
+            ->post(
+                (string) config(
+                    'billing.providers.ifthenpay.reconciliation_url',
+                    'https://api.ifthenpay.com/v2/payments/read'
+                ),
+                [
+                    'boKey' => $boKey,
+                    'orderId' => $charge->number,
+                ]
+            );
+
+        $data = $response->json();
+
+        if (
+            !$response->successful() ||
+
+            !is_array($data) ||
+
+            !in_array(
+                $data['status'] ?? null,
+                [200, '200'],
+                true
+            ) ||
+
+            !is_array(
+                $data['payments'] ?? null
+            ) ||
+
+            !array_is_list(
+                $data['payments']
+            )
+        ) {
+            throw new RuntimeException(
+                'Resposta externa de reconciliação inválida.'
+            );
+        }
+
+        if ($data['payments'] === []) {
+            return null;
+        }
+
+        if (
+            count($data['payments']) !== 1 ||
+
+            !is_array(
+                $row = $data['payments'][0]
+            )
+        ) {
+            throw new RuntimeException(
+                'Evidência externa ambígua.'
+            );
+        }
+
+        $key = trim(
+            (string) config(
+                'billing.providers.ifthenpay.mb_key',
+                ''
+            )
+        );
+
+        $raw = $row['amount'] ?? null;
+
+        if (
+            !is_string(
+                $row['subEntity'] ?? null
+            ) ||
+
+            !hash_equals(
+                $key,
+                $row['subEntity']
+            ) ||
+
+            ($row['orderId'] ?? null) !==
+                $charge->number ||
+
+            ($row['requestId'] ?? null) !==
+                $payment->external_id ||
+
+            ($row['reference'] ?? null) !==
+                $payment->reference ||
+
+            (
+                !is_string($raw) &&
+                !is_int($raw) &&
+                !is_float($raw)
+            ) ||
+
+            !preg_match(
+                '/\A(0|[1-9][0-9]{0,9})(?:[.,]([0-9]{1,2}))?\z/',
+                (string) $raw,
+                $m
+            ) ||
+
+            $m[1].'.'.str_pad(
+                $m[2] ?? '',
+                2,
+                '0'
+            ) !== (string) $payment->amount ||
+
+            (
+                array_key_exists('currency', $row) &&
+                $row['currency'] !== 'EUR'
+            )
+        ) {
+            throw new RuntimeException(
+                'Identidade ou montante externo incompatível.'
+            );
+        }
+
+        // payments/read returns payment records.
+        // Whenever a status field exists,
+        // reject any non-final payment state.
+
+        foreach (
+            ['status', 'paymentStatus'] as $field
+        ) {
+
+            if (
+                array_key_exists($field, $row) &&
+
+                (
+                    !is_string($row[$field]) ||
+
+                    !in_array(
+                        strtolower(
+                            trim($row[$field])
+                        ),
+                        [
+                            'paid',
+                            'completed',
+                            'confirmed',
+                            'settled',
+                            'success',
+                        ],
+                        true
+                    )
+                )
+            ) {
+                throw new RuntimeException(
+                    'Pagamento externo não concluído.'
+                );
+            }
+        }
+
+        // Persist minimal evidence.
+        // Never persist boKey or mbKey.
+
+        $evidence = [
+            'source' =>
+                'ifthenpay_reconciliation',
+
+            'received_at' =>
+                now()->toIso8601String(),
+
+            'order_id' =>
+                $row['orderId'],
+
+            'request_id' =>
+                $row['requestId'],
+
+            'reference' =>
+                $row['reference'],
+
+            'entity' =>
+                $payment->entity,
+
+            'provider_entity' =>
+                $row['entity'] ?? null,
+
+            'amount' =>
+                (string) $raw,
+
+            'payment_datetime' =>
+                $row['paymentDate'] ?? null,
+
+            'account_hash' =>
+                $hash,
+        ];
+
+        self::assertMixedEvidence(
+            $payment,
+            $charge,
+            $evidence
+        );
+
+        return $evidence;
+    }
+
+    private static function mixedAccountHash(): string
+    {
+        $key = trim(
+            (string) config(
+                'billing.providers.ifthenpay.mb_key',
+                ''
+            )
+        );
+
+        $appKey = (string) config('app.key');
+
+        if (
+            $key === '' ||
+
+            $appKey === '' ||
+
+            config(
+                'billing.providers.ifthenpay.sandbox',
+                true
+            ) !== false
+        ) {
+            throw new RuntimeException(
+                'Conta Multibanco indisponível para reconciliação.'
+            );
+        }
+
+        return hash_hmac(
+            'sha256',
+            $key,
+            $appKey
+        );
+    }
+
+    /**
+     * Recheck provider account and payment date
+     * after BillingService acquires its financial locks.
+     */
+    public static function assertMixedEvidence(
+        BillingPayment $payment,
+        \App\Models\BillingCharge $charge,
+        array $evidence
+    ): void {
+        $raw =
+            $evidence['payment_datetime'] ?? null;
+
+        $hash =
+            $evidence['account_hash'] ?? null;
+
+        $entity =
+            $evidence['provider_entity'] ?? null;
+
+        $started = data_get(
+            $charge->metadata,
+            'credit_issuance.started_at'
+        );
+
+        if (
+            !is_string($hash) ||
+
+            !hash_equals(
+                self::mixedAccountHash(),
+                $hash
+            ) ||
+
+            !hash_equals(
+                (string) data_get(
+                    $charge->metadata,
+                    'credit_issuance.mb_key_hash'
+                ),
+                $hash
+            ) ||
+
+            !is_string($entity) ||
+
+            !in_array(
+                $entity,
+                [
+                    'MB',
+                    $payment->entity,
+                ],
+                true
+            ) ||
+
+            !is_string($started) ||
+
+            $started === '' ||
+
+            !is_string($raw) ||
+
+            !preg_match(
+                '/\A[0-9]{2}-[0-9]{2}-[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\z/',
+                $raw
+            )
+        ) {
+            throw new RuntimeException(
+                'Conta, entidade ou data externa incompatível.'
+            );
+        }
+
+        $date =
+            \DateTimeImmutable::createFromFormat(
+                '!d-m-Y H:i:s',
+                $raw,
+                new \DateTimeZone('Europe/Lisbon')
+            );
+
+        if (
+            !$date ||
+
+            $date->format('d-m-Y H:i:s') !== $raw ||
+
+            $date->getTimestamp() <
+                (new \DateTimeImmutable($started))
+                    ->getTimestamp() ||
+
+            $date->getTimestamp() >
+                now()->timestamp
+        ) {
+            throw new RuntimeException(
+                'Data externa fora do intervalo de emissão.'
+            );
+        }
     }
 
     private function isPaid(

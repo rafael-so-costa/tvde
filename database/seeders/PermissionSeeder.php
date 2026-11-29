@@ -33,6 +33,7 @@ class PermissionSeeder extends Seeder
             'recibos_verdes'=>'Recibos verdes',
             'registos_criminais'=>'Registos criminais',
             'configuracoes'=>'Configurações',
+            'financeiro'=>'Financeiro',
             'relatorios'=>'Relatórios',
             'auditoria'=>'Auditoria',
         ];

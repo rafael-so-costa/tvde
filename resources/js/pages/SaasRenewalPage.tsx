@@ -3,6 +3,7 @@ import { Navigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, CreditCard, LoaderCircle, LockKeyhole } from "lucide-react";
 import api from "../lib/api";
+import SaasCreditWalletPanel from "./SaasCreditWalletPanel";
 import { useTenant } from "../contexts/TenantContext";
 
 type Plan = {
@@ -369,6 +370,13 @@ export default function SaasRenewalPage() {
                             : "O período da subscrição terminou. Os dados da empresa continuam guardados. A gestão será libertada após confirmação do pagamento."}
                     </p>
                 </div>
+
+                {tenant?.id && data.can_manage && (
+                    <SaasCreditWalletPanel
+                        key={tenant.id}
+                        tenantId={tenant.id}
+                    />
+                )}
 
                 <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
                     <h2 className="text-lg font-bold text-slate-900">

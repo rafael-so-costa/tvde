@@ -63,7 +63,11 @@ class IfthenpayLatePaymentService
         }
     }
 
-    public function reconcile(?int $limit = null): array
+    public function reconcile(
+        ?int $limit = null,
+        ?string $paymentId = null,
+        ?string $verifiedBy = null
+    ): array
     {
         $key = trim((string) config(
             'billing.providers.ifthenpay.backoffice_key',
@@ -86,6 +90,11 @@ class IfthenpayLatePaymentService
                 'metadata->late_payment_review->state',
                 'reported'
             )
+            ->when(
+                $paymentId !== null,
+                fn ($query) =>
+                    $query->whereKey($paymentId)
+            )
             ->oldest('created_at')
             ->limit($limit)
             ->get();
@@ -101,13 +110,47 @@ class IfthenpayLatePaymentService
             $result['checked']++;
 
             try {
+                if ($paymentId !== null) {
+
+                    $charge = $payment->charge;
+
+                    if (
+                        !$charge ||
+                        !$this->eligible($payment, $charge) ||
+                        (bool) data_get(
+                            $payment->metadata,
+                            'mock',
+                            false
+                        ) ||
+                        (bool) data_get(
+                            $payment->metadata,
+                            'sandbox',
+                            false
+                        ) ||
+                        !filled($payment->reference) ||
+                        !filled($payment->external_id) ||
+                        !filled($payment->provider_reference) ||
+                        (float) $payment->amount <= 0 ||
+                        (string) $payment->amount !==
+                            (string) $charge->total ||
+                        $payment->currency !== $charge->currency
+                    ) {
+                        $result['errors']++;
+                        continue;
+                    }
+                }
+
                 if (!$this->confirmedByProvider($payment, $key)) {
                     $result['unconfirmed']++;
                     continue;
                 }
 
                 $updated = DB::transaction(
-                    function () use ($payment): bool {
+                    function () use (
+                        $payment,
+                        $paymentId,
+                        $verifiedBy
+                    ): bool {
                         [$locked, $charge] = BillingService::lockPaymentContext($payment->id);
 
                         if (!$this->eligible($locked, $charge)) {
@@ -133,6 +176,44 @@ class IfthenpayLatePaymentService
 
                         $metadata['late_payment_review']['verification_source'] =
                             'ifthenpay_payments_read';
+
+                        if ($paymentId !== null) {
+
+                            if (
+                                (bool) data_get(
+                                    $locked->metadata,
+                                    'mock',
+                                    false
+                                ) ||
+                                (bool) data_get(
+                                    $locked->metadata,
+                                    'sandbox',
+                                    false
+                                ) ||
+                                $locked->reference !==
+                                    $payment->reference ||
+                                $locked->external_id !==
+                                    $payment->external_id ||
+                                $locked->provider_reference !==
+                                    $payment->provider_reference ||
+                                (string) $locked->amount !==
+                                    (string) $payment->amount ||
+                                (string) $locked->amount !==
+                                    (string) $charge->total ||
+                                $locked->currency !==
+                                    $payment->currency ||
+                                $locked->currency !==
+                                    $charge->currency
+                            ) {
+                                return false;
+                            }
+
+                            $metadata['late_payment_review']['verified_by_user_id'] =
+                                $verifiedBy;
+
+                            $metadata['late_payment_review']['verification_trigger'] =
+                                'backoffice_manual';
+                        }
 
                         $locked->metadata = $metadata;
                         $locked->save();

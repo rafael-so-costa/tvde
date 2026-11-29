@@ -6,6 +6,7 @@ use App\Models\AdOrder;
 use App\Models\BillingCharge;
 use App\Models\BillingPayment;
 use App\Models\SaasSubscription;
+use App\Support\BillingChargeSituation;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -22,6 +23,11 @@ class BackofficeBillingController extends Controller
                 'source_type' => [
                     'nullable',
                     'in:saas_subscription,ad_order',
+                ],
+
+                'advance_only' => [
+                    'sometimes',
+                    'boolean',
                 ],
 
                 'charge_status' => [
@@ -66,7 +72,20 @@ class BackofficeBillingController extends Controller
                 ->with([
                     'tenant:id,nome,nif,email',
                     'latestPayment',
+                    'payments',
                 ]);
+
+        if (!empty($validated['advance_only'])) {
+            $query
+                ->where(
+                    'source_type',
+                    BillingCharge::SOURCE_SAAS_SUBSCRIPTION
+                )
+                ->where(
+                    'metadata->advance_payment',
+                    true
+                );
+        }
 
         if (
             filled(
@@ -465,6 +484,22 @@ class BackofficeBillingController extends Controller
                         }
 
                         return [
+                            ...BillingChargeSituation::describe($charge),
+
+                            'advance_payment' =>
+                                $charge->source_type ===
+                                    BillingCharge::SOURCE_SAAS_SUBSCRIPTION &&
+                                data_get(
+                                    $charge->metadata,
+                                    'advance_payment'
+                                ) === true,
+
+                            'period_start' =>
+                                $charge->period_start?->toIso8601String(),
+
+                            'period_end' =>
+                                $charge->period_end?->toIso8601String(),
+
                             'id' =>
                                 $charge->id,
 

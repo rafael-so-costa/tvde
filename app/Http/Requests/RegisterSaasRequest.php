@@ -68,9 +68,7 @@ class RegisterSaasRequest extends FormRequest
             'password' => [
                 'required',
                 'confirmed',
-                Password::min(8)
-                    ->letters()
-                    ->numbers(),
+                Password::defaults(),
             ],
 
             'company_name' => [

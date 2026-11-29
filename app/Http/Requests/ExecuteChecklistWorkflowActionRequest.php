@@ -18,7 +18,7 @@ class ExecuteChecklistWorkflowActionRequest extends FormRequest
             'password'=>[
                 'nullable',
                 'confirmed',
-                Password::min(8),
+                Password::defaults(),
             ],
         ];
     }

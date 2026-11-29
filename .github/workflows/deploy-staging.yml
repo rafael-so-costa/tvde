@@ -56,31 +56,31 @@ jobs:
           while IFS=$'\t' read -r STATUS PATH1 PATH2; do
             [ -n "${STATUS:-}" ] || continue
 
-            PATH="$PATH1"
+            FILE_PATH="$PATH1"
 
             case "$STATUS" in
-              R*|C*) PATH="$PATH2" ;;
+              R*|C*) FILE_PATH="$PATH2" ;;
             esac
 
-            case "$PATH" in
+            case "$FILE_PATH" in
               composer.json|composer.lock)
                 FULL_REQUIRED=true
                 ;;
             esac
 
-            case "$PATH" in
+            case "$FILE_PATH" in
               resources/js/*|resources/css/*|resources/views/*|package.json|package-lock.json|vite.config.*)
                 FRONTEND=true
                 ;;
             esac
 
-            case "$PATH" in
+            case "$FILE_PATH" in
               database/migrations/*)
                 MIGRATIONS=true
                 ;;
             esac
 
-            case "$PATH" in
+            case "$FILE_PATH" in
               .github/*|tests/*|node_modules/*|vendor/*|storage/*|.env|.gitignore|frotapro-staging.zip)
                 ;;
               *)
@@ -230,7 +230,7 @@ jobs:
           set ftp:ssl-force true
           set ftp:ssl-protect-data true
           set ftp:passive-mode true
-          set ssl:verify-certificate no
+          set ssl:verify-certificate yes
           set net:max-retries 10
           set net:timeout 60
           set net:reconnect-interval-base 5
@@ -478,7 +478,7 @@ jobs:
           set ftp:ssl-force true
           set ftp:ssl-protect-data true
           set ftp:passive-mode true
-          set ssl:verify-certificate no
+          set ssl:verify-certificate yes
           set net:max-retries 10
           set net:timeout 60
           set net:reconnect-interval-base 5

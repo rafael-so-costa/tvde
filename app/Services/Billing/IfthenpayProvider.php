@@ -39,6 +39,53 @@ class IfthenpayProvider implements BillingProvider
         BillingCharge $charge,
         string $method
     ): ProviderPaymentResult {
+        if (data_get($charge->metadata, 'credit_settlement') !== null) {
+            throw ValidationException::withMessages([
+                'payment' => 'Utilize a emissão própria de pagamento misto.',
+            ]);
+        }
+
+        return $this->requestPayment($charge, $method);
+    }
+
+    /** Internal: BillingService owns the durable issuance claim. */
+    public function createPartialPayment(BillingCharge $charge): ProviderPaymentResult
+    {
+        $credit = data_get($charge->metadata, 'credit_settlement.amount_cents');
+        $external = data_get($charge->metadata, 'credit_settlement.external_cents');
+        $total = data_get($charge->metadata, 'credit_settlement.total_cents');
+
+        if (!config('billing.credits.enabled', false) ||
+            !config('billing.credits.spending_enabled', false) ||
+            !config('billing.credits.partial_enabled', false) ||
+            config('billing.providers.ifthenpay.sandbox', true) !== false ||
+            \Illuminate\Support\Facades\DB::transactionLevel() < 1 ||
+            !$charge->exists ||
+            $charge->source_type !== BillingCharge::SOURCE_SAAS_SUBSCRIPTION ||
+            $charge->status !== BillingCharge::STATUS_PENDING ||
+            $charge->currency !== 'EUR' || $charge->paid_at ||
+            data_get($charge->metadata, 'credit_settlement.kind') !== 'partial_credit' ||
+            data_get($charge->metadata, 'credit_issuance.state') !== 'started' ||
+            !is_int($credit) || !is_int($external) || !is_int($total) ||
+            $credit <= 0 || $external <= 0 || $credit >= $total ||
+            $external !== $total - $credit ||
+            !preg_match('/\A(0|[1-9][0-9]{0,9})\.([0-9]{2})\z/', (string) $charge->total, $m) ||
+            (int) $m[1] * 100 + (int) $m[2] !== $total) {
+            throw ValidationException::withMessages([
+                'payment' => 'Composição de emissão mista inválida.',
+            ]);
+        }
+
+        $amount = sprintf('%d.%02d', intdiv($external, 100), $external % 100);
+
+        return $this->requestPayment($charge, BillingPayment::METHOD_MULTIBANCO, $amount);
+    }
+
+    private function requestPayment(
+        BillingCharge $charge,
+        string $method,
+        ?string $partialAmount = null
+    ): ProviderPaymentResult {
         if (
             ! config(
                 'billing.providers.ifthenpay.enabled',
@@ -81,13 +128,9 @@ class IfthenpayProvider implements BillingProvider
                 $charge
             );
 
-        $amount =
-            number_format(
-                (float) $charge->total,
-                2,
-                '.',
-                ''
-            );
+        $amount = $partialAmount ?? number_format(
+            (float) $charge->total, 2, '.', ''
+        );
 
         $expiryDays =
             $this->expiryDays();
@@ -244,8 +287,21 @@ class IfthenpayProvider implements BillingProvider
             );
         }
 
+        if ($partialAmount !== null) {
+            $raw = $data['Amount'] ?? null;
+
+            if ((!is_string($raw) && !is_int($raw) && !is_float($raw)) ||
+                !preg_match('/\A(0|[1-9][0-9]{0,9})(?:[.,]([0-9]{1,2}))?\z/', (string) $raw, $m) ||
+                $m[1].'.'.str_pad($m[2] ?? '', 2, '0') !== $partialAmount ||
+                !preg_match('/\A[0-9]{5}\z/', $entity) ||
+                !preg_match('/\A[0-9]{9}\z/', (string) ($data['Reference'] ?? '')) ||
+                !preg_match('/\A[A-Za-z0-9_-]{1,255}\z/', $requestId)) {
+                throw new RuntimeException('Resposta da emissão mista incompatível.');
+            }
+        }
+
         $responseAmount =
-            number_format(
+            $partialAmount ?? number_format(
                 (float) (
                     $data['Amount']
                     ?? 0

@@ -468,3 +468,179 @@ test(
             );
     }
 );
+
+
+test('billing orders identifies advance charges and classifies payment situations', function () {
+    $tenant = Tenant::create([
+        'nome' => 'Cliente Antecipacoes',
+        'slug' => 'cliente-antecipacoes',
+        'ativo' => true,
+    ]);
+
+    $cases = [
+        'VALID' => 'reference_valid',
+        'EXPIRED' => 'expired',
+        'UNKNOWN' => 'unknown_expiry',
+        'REVIEW' => 'issuance_review',
+        'LATE' => 'late_review',
+        'TEST' => 'simulation',
+        'PAID' => 'settled',
+    ];
+
+    foreach ($cases as $suffix => $expected) {
+
+        $charge = billingOrdersCharge(
+            $tenant,
+            BillingCharge::SOURCE_SAAS_SUBSCRIPTION,
+            'ADVANCE-'.$suffix
+        );
+
+        $charge->update([
+            'metadata' => [
+                'advance_payment' => true,
+            ],
+
+            'period_start' => now()->addMonthNoOverflow(),
+
+            'period_end' => now()->addMonthsNoOverflow(2),
+        ]);
+
+        if ($suffix === 'REVIEW') {
+            continue;
+        }
+
+        $attributes = [
+            'billing_charge_id' => $charge->id,
+            'provider' => 'ifthenpay',
+            'method' => 'multibanco',
+            'status' => 'pending',
+            'amount' => $charge->total,
+            'currency' => $charge->currency,
+            'entity' => '11990',
+            'reference' => '123456789',
+            'expires_at' => now()->addDay(),
+            'metadata' => [
+                'mock' => false,
+                'sandbox' => false,
+            ],
+        ];
+
+        if ($suffix === 'EXPIRED') {
+
+            $attributes['expires_at'] = now()->subDay();
+
+        } elseif ($suffix === 'UNKNOWN') {
+
+            $attributes['expires_at'] = null;
+
+        } elseif ($suffix === 'TEST') {
+
+            $attributes['metadata']['sandbox'] = true;
+
+        } elseif ($suffix === 'LATE') {
+
+            // An old expired attempt requires review,
+            // even when a newer pending attempt exists.
+
+            BillingPayment::create(array_replace(
+                $attributes,
+                [
+                    'status' => 'expired',
+                    'expires_at' => now()->subDay(),
+                    'metadata' => [
+                        'late_payment_review' => [
+                            'state' => 'reported',
+                        ],
+                    ],
+                ]
+            ));
+
+        } elseif ($suffix === 'PAID') {
+
+            $charge->update([
+                'status' => 'paid',
+                'paid_at' => now(),
+            ]);
+
+            $attributes['status'] = 'paid';
+            $attributes['paid_at'] = now();
+        }
+
+        BillingPayment::create($attributes);
+    }
+
+    billingOrdersCharge(
+        $tenant,
+        BillingCharge::SOURCE_SAAS_SUBSCRIPTION,
+        'ORDINARY-SUBSCRIPTION'
+    );
+
+    $ad = billingOrdersCharge(
+        $tenant,
+        BillingCharge::SOURCE_AD_ORDER,
+        'AD-NOT-ADVANCE'
+    );
+
+    $ad->update([
+        'metadata' => [
+            'advance_payment' => true,
+        ],
+    ]);
+
+    $admin = billingOrdersAdmin();
+
+    billingOrdersLogin($this, $admin);
+
+    $response = $this
+        ->withHeaders(billingOrdersHeaders())
+        ->getJson(
+            '/api/backoffice/faturacao/pedidos?advance_only=1'
+        )
+        ->assertOk()
+        ->assertJsonPath('meta.total', 7);
+
+    $items = collect(
+        $response->json('data')
+    )->keyBy('number');
+
+    foreach ($cases as $suffix => $expected) {
+
+        $item = $items->get('ADVANCE-'.$suffix);
+
+        expect($item)->not->toBeNull();
+
+        expect($item['advance_payment'])->toBeTrue();
+
+        expect(
+            $item['payment_situation']
+        )->toBe($expected);
+
+        expect(
+            $item['period_start']
+        )->not->toBeNull();
+
+        expect(
+            $item['period_end']
+        )->not->toBeNull();
+    }
+
+    $this->getJson(
+        '/api/backoffice/faturacao/pedidos'
+    )->assertOk()
+        ->assertJsonPath('meta.total', 9);
+
+    expect(BillingCharge::count())->toBe(9);
+    expect(BillingPayment::count())->toBe(7);
+});
+
+test('billing orders rejects invalid advance filter', function () {
+    $admin = billingOrdersAdmin();
+
+    billingOrdersLogin($this, $admin);
+
+    $this->withHeaders(
+        billingOrdersHeaders()
+    )->getJson(
+        '/api/backoffice/faturacao/pedidos?advance_only=invalid'
+    )->assertUnprocessable();
+});

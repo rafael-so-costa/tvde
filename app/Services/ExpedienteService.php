@@ -15,6 +15,8 @@ class ExpedienteService
 {
     private const TIMEZONE = 'Europe/Lisbon';
 
+    private const PUBLIC_MARK_ERROR = 'Não foi possível registar o expediente com estes dados. Confirme o NIF ou utilize o link fornecido pela empresa.';
+
     public function __construct(private PermissionService $permissionService) {}
 
     public function markAuthenticated(User $user, string $tenantId, ?string $ip = null, ?string $userAgent = null): RegistoExpediente
@@ -54,13 +56,13 @@ class ExpedienteService
 
         if ($motoristas->isEmpty()) {
             throw ValidationException::withMessages([
-                'nif' => 'Não foi encontrado um motorista ativo com estes dados.',
+                'nif' => self::PUBLIC_MARK_ERROR,
             ]);
         }
 
         if (!$tenantId && $motoristas->count() > 1) {
             throw ValidationException::withMessages([
-                'tenant_id' => 'Este NIF está associado a mais de uma organização. Utilize o link fornecido pela empresa.',
+                'nif' => self::PUBLIC_MARK_ERROR,
             ]);
         }
 

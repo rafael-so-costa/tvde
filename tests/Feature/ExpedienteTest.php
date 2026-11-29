@@ -179,7 +179,7 @@ test('NIF repetido em tenants exige tenant na marcação pública',function(){
             'nif'=>'245678903',
         ])
         ->assertUnprocessable()
-        ->assertJsonValidationErrors('tenant_id');
+        ->assertJsonValidationErrors('nif');
 });
 
 test('motorista autenticado regista apenas o próprio expediente',function(){
@@ -410,4 +410,23 @@ test('não existe rota para apagar expediente',function(){
         ->assertMethodNotAllowed();
 
     expect(RegistoExpediente::find($registo->id))->not->toBeNull();
+});
+
+test('marcação pública limita pedidos repetidos e não revela se o NIF existe',function(){
+    for($tentativa=1;$tentativa<=10;$tentativa++){
+        $this
+            ->withHeaders(exHeaders())
+            ->postJson('/api/expediente/publico/marcar',[
+                'nif'=>'245678999',
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('nif');
+    }
+
+    $this
+        ->withHeaders(exHeaders())
+        ->postJson('/api/expediente/publico/marcar',[
+            'nif'=>'245678999',
+        ])
+        ->assertStatus(429);
 });

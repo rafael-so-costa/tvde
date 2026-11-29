@@ -55,6 +55,12 @@ const navigation = [
         icon: LayoutDashboard,
     },
     {
+        to: "/minha-subscricao",
+        label: "A minha subscrição",
+        icon: ReceiptText,
+        managerOnly: true,
+    },
+    {
         to: "/onboarding",
         label: "Primeiros passos",
         icon: ListChecks,
@@ -155,6 +161,12 @@ const navigation = [
         label: "Configurações",
         icon: Settings2,
         permission: "configuracoes",
+    },
+    {
+        to: "/financeiro",
+        label: "Financeiro",
+        icon: ReceiptText,
+        permission: "financeiro",
     },
     {
         to: "/relatorios",
@@ -290,6 +302,10 @@ export default function AppShell() {
     );
 
     const visibleNavigation = navigation.filter((item) => {
+        if (item.to === "/minha-subscricao") {
+            return Boolean(tenant && isTenantAdmin);
+        }
+
         if ("managerOnly" in item && item.managerOnly) {
             return isFleetManager;
         }

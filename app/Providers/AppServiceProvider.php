@@ -11,6 +11,7 @@ use App\Services\TenantContext;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
+use Illuminate\Validation\Rules\Password;
 use Throwable;
 
 class AppServiceProvider extends ServiceProvider
@@ -25,6 +26,16 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        Password::defaults(
+            fn (): Password => Password::min(8)
+                ->mixedCase()
+                ->numbers()
+                ->when(
+                    app()->isProduction(),
+                    fn (Password $rule): Password => $rule->uncompromised()
+                )
+        );
+
         foreach([
             'created',
             'updated',

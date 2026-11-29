@@ -287,3 +287,575 @@ test('5c2j cliente nao controla estado ou valor', function () {
             'payment_status',
         ]);
 });
+
+
+test('advance late payment review preserves financial states and is filterable', function () {
+    $ordinary = lateAdminFixture();
+    $advance = lateAdminFixture();
+
+    $charge = $advance->charge;
+
+    $charge->update([
+        'metadata' => [
+            'renewal' => true,
+            'advance_payment' => true,
+        ],
+        'period_start' => now()->addMonthNoOverflow(),
+        'period_end' => now()->addMonthsNoOverflow(2),
+    ]);
+
+    $admin = lateAdminUser();
+
+    $this->actingAs($admin);
+
+    $this->getJson(
+        lateAdminUrl('?advance_only=1')
+    )->assertOk()
+        ->assertJsonPath('meta.total', 1)
+        ->assertJsonPath('data.0.id', $advance->id)
+        ->assertJsonPath(
+            'data.0.charge.advance_payment',
+            true
+        )
+        ->assertJsonPath(
+            'data.0.charge.period_start',
+            $charge->period_start->toIso8601String()
+        )
+        ->assertJsonPath(
+            'data.0.charge.period_end',
+            $charge->period_end->toIso8601String()
+        );
+
+    $this->getJson(
+        lateAdminUrl('?advance_only=invalid')
+    )->assertUnprocessable();
+
+    $this->getJson(
+        lateAdminUrl()
+    )->assertOk()
+        ->assertJsonPath('meta.total', 2);
+
+    $classifier = \App\Support\BillingChargeSituation::class;
+
+    expect(
+        $classifier::describe(
+            $charge->fresh()->load('payments')
+        )['payment_situation']
+    )->toBe('late_review');
+
+    $url = lateAdminUrl(
+        '/'.$advance->id.'/acao'
+    );
+
+    $this->postJson($url, [
+        'action' => 'start_review',
+        'notes' =>
+            'Pagamento antecipado confirmado para análise administrativa.',
+    ])->assertOk()
+        ->assertJsonPath(
+            'data.review.state',
+            'under_review'
+        );
+
+    expect(
+        $classifier::describe(
+            $charge->fresh()->load('payments')
+        )['payment_situation']
+    )->toBe('late_review');
+
+    $this->postJson($url, [
+        'action' => 'record_resolution',
+        'notes' =>
+            'Registo declarativo do reembolso efetuado externamente.',
+        'resolution_type' =>
+            'external_refund_declared',
+        'external_reference' =>
+            'ADVANCE-REFUND-TEST',
+    ])->assertOk()
+        ->assertJsonPath(
+            'data.review.state',
+            'resolution_recorded'
+        );
+
+    expect(
+        $classifier::describe(
+            $charge->fresh()->load('payments')
+        )['payment_situation']
+    )->toBe('resolution_recorded');
+
+    expect($advance->refresh()->status)
+        ->toBe('expired');
+
+    expect($advance->paid_at)
+        ->toBeNull();
+
+    expect($charge->refresh()->status)
+        ->toBe('expired');
+
+    expect($charge->paid_at)
+        ->toBeNull();
+
+    expect(data_get(
+        $advance->metadata,
+        'late_payment_review.events.1.by_user_id'
+    ))->toBe($admin->id);
+
+    expect(data_get(
+        $ordinary->refresh()->metadata,
+        'late_payment_review.state'
+    ))->toBe('verified_for_manual_review');
+});
+
+
+function manualLateVerificationConfig(): void
+{
+    config()->set(
+        'billing.providers.ifthenpay.backoffice_key',
+        'BACKOFFICE-TEST-NOT-REAL'
+    );
+
+    config()->set(
+        'billing.providers.ifthenpay.reconciliation_url',
+        'https://frotapro-manual-review.invalid/read'
+    );
+
+    \Illuminate\Support\Facades\Http::preventStrayRequests();
+}
+
+test('manual late verification requires authentication and superadmin', function () {
+    manualLateVerificationConfig();
+
+    $payment = lateAdminFixture('reported');
+
+    \Illuminate\Support\Facades\Http::fake();
+
+    $url = lateAdminUrl(
+        '/'.$payment->id.'/verificar'
+    );
+
+    $this->postJson($url, [])
+        ->assertUnauthorized();
+
+    $this->actingAs(lateAdminUser(false))
+        ->postJson($url, [])
+        ->assertForbidden();
+
+    \Illuminate\Support\Facades\Http::assertNothingSent();
+});
+
+test('manual late verification confirms selected payment once and records administrator', function () {
+    manualLateVerificationConfig();
+
+    $payment = lateAdminFixture('reported');
+
+    $other = lateAdminFixture('reported');
+
+    $admin = lateAdminUser();
+
+    \Illuminate\Support\Facades\Http::fake([
+        'https://frotapro-manual-review.invalid/read' =>
+            \Illuminate\Support\Facades\Http::response([
+                'payments' => [[
+                    'reference' => $payment->reference,
+                    'requestId' => $payment->external_id,
+                    'orderId' => $payment->provider_reference,
+                    'amount' => $payment->amount,
+                ]],
+            ]),
+    ]);
+
+    $url = lateAdminUrl(
+        '/'.$payment->id.'/verificar'
+    );
+
+    $this->actingAs($admin)
+        ->postJson($url, [])
+        ->assertOk()
+        ->assertJsonPath('data.checked', 1)
+        ->assertJsonPath('data.verified', 1)
+        ->assertJsonPath('data.errors', 0);
+
+    $payment->refresh();
+
+    expect(data_get(
+        $payment->metadata,
+        'late_payment_review.state'
+    ))->toBe('verified_for_manual_review');
+
+    expect(data_get(
+        $payment->metadata,
+        'late_payment_review.verified_by_user_id'
+    ))->toBe($admin->id);
+
+    expect(data_get(
+        $payment->metadata,
+        'late_payment_review.verification_trigger'
+    ))->toBe('backoffice_manual');
+
+    expect(data_get(
+        $other->refresh()->metadata,
+        'late_payment_review.state'
+    ))->toBe('reported');
+
+    expect($payment->status)->toBe('expired');
+
+    expect($payment->paid_at)->toBeNull();
+
+    expect(
+        $payment->charge->fresh()->status
+    )->toBe('expired');
+
+    expect(
+        $payment->charge->fresh()->paid_at
+    )->toBeNull();
+
+    $this->postJson($url, [])
+        ->assertUnprocessable();
+
+    \Illuminate\Support\Facades\Http::assertSentCount(1);
+});
+
+test('manual late verification rejects financial manipulation and divergent provider evidence', function () {
+    manualLateVerificationConfig();
+
+    $payment = lateAdminFixture('reported');
+
+    \Illuminate\Support\Facades\Http::fake([
+        'https://frotapro-manual-review.invalid/read' =>
+            \Illuminate\Support\Facades\Http::response([
+                'payments' => [[
+                    'reference' => $payment->reference,
+                    'requestId' => 'WRONG-REQUEST',
+                    'orderId' => $payment->provider_reference,
+                    'amount' => $payment->amount,
+                ]],
+            ]),
+    ]);
+
+    $url = lateAdminUrl(
+        '/'.$payment->id.'/verificar'
+    );
+
+    $this->actingAs(lateAdminUser())
+        ->postJson($url, [
+            'amount' => '0.01',
+        ])
+        ->assertUnprocessable();
+
+    \Illuminate\Support\Facades\Http::assertNothingSent();
+
+    $this->postJson($url, [])
+        ->assertOk()
+        ->assertJsonPath('data.checked', 1)
+        ->assertJsonPath('data.verified', 0)
+        ->assertJsonPath('data.unconfirmed', 1);
+
+    expect(data_get(
+        $payment->refresh()->metadata,
+        'late_payment_review.state'
+    ))->toBe('reported');
+
+    \Illuminate\Support\Facades\Http::assertSentCount(1);
+});
+
+test('manual late verification refuses missing configuration and simulated payments', function () {
+    manualLateVerificationConfig();
+
+    $payment = lateAdminFixture('reported');
+
+    \Illuminate\Support\Facades\Http::fake();
+
+    $url = lateAdminUrl(
+        '/'.$payment->id.'/verificar'
+    );
+
+    config()->set(
+        'billing.providers.ifthenpay.backoffice_key',
+        ''
+    );
+
+    $this->actingAs(lateAdminUser())
+        ->postJson($url, [])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('provider');
+
+    manualLateVerificationConfig();
+
+    $metadata = $payment->metadata;
+    $metadata['mock'] = true;
+
+    $payment->update([
+        'metadata' => $metadata,
+    ]);
+
+    $this->postJson($url, [])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('payment');
+
+    expect(data_get(
+        $payment->refresh()->metadata,
+        'late_payment_review.state'
+    ))->toBe('reported');
+
+    \Illuminate\Support\Facades\Http::assertNothingSent();
+});
+
+
+function pendingAdvanceAdminFixture(
+    bool $withPayment = true
+): BillingCharge {
+    $payment = lateAdminFixture('reported');
+    $charge = $payment->charge;
+
+    $charge->update([
+        'status' => 'pending',
+
+        'metadata' => [
+            'advance_payment' => true,
+            'renewal' => true,
+        ],
+
+        'period_start' => now()->addMonthNoOverflow(),
+        'period_end' => now()->addMonthsNoOverflow(2),
+    ]);
+
+    if ($withPayment) {
+        $payment->update([
+            'status' => 'pending',
+            'provider_reference' => $charge->number,
+            'expires_at' => now()->subDay(),
+            'metadata' => [
+                'mock' => false,
+                'sandbox' => false,
+            ],
+        ]);
+    } else {
+        // Isolated test fixture only.
+        $payment->delete();
+    }
+
+    return $charge->fresh();
+}
+
+test('pending advance queue and inspection require superadmin', function () {
+    manualLateVerificationConfig();
+
+    $charge = pendingAdvanceAdminFixture();
+
+    $url = lateAdminUrl(
+        '/antecipacoes/'.$charge->id.'/verificar'
+    );
+
+    \Illuminate\Support\Facades\Http::fake();
+
+    $this->getJson(
+        lateAdminUrl('/antecipacoes-pendentes')
+    )->assertUnauthorized();
+
+    $this->postJson($url, [])
+        ->assertUnauthorized();
+
+    $this->actingAs(lateAdminUser(false))
+        ->getJson(
+            lateAdminUrl('/antecipacoes-pendentes')
+        )->assertForbidden();
+
+    $this->postJson($url, [])
+        ->assertForbidden();
+
+    \Illuminate\Support\Facades\Http::assertNothingSent();
+});
+
+test('pending advance queue includes expired and uncertain advances only', function () {
+    $known = pendingAdvanceAdminFixture();
+    $uncertain = pendingAdvanceAdminFixture(false);
+
+    $ordinary = lateAdminFixture();
+
+    $ordinary->charge->update([
+        'status' => 'pending',
+    ]);
+
+    lateAdminFixture();
+
+    $response = $this->actingAs(lateAdminUser())
+        ->getJson(
+            lateAdminUrl('/antecipacoes-pendentes')
+        )
+        ->assertOk()
+        ->assertJsonPath('meta.total', 2);
+
+    $items = collect(
+        $response->json('data')
+    )->keyBy('id');
+
+    expect(
+        $items[$known->id]['payment_situation']
+    )->toBe('expired');
+
+    expect(
+        $items[$known->id]['has_reference']
+    )->toBeTrue();
+
+    expect(
+        $items[$uncertain->id]['payment_situation']
+    )->toBe('issuance_review');
+
+    expect(
+        $items[$uncertain->id]['has_reference']
+    )->toBeFalse();
+
+    expect(
+        $items->has($ordinary->billing_charge_id)
+    )->toBeFalse();
+
+    expect($known->refresh()->status)
+        ->toBe('pending');
+
+    expect($uncertain->refresh()->status)
+        ->toBe('pending');
+});
+
+test('uncertain advance lookup never releases charge without local payment', function () {
+    manualLateVerificationConfig();
+
+    $charge = pendingAdvanceAdminFixture(false);
+
+    $url = lateAdminUrl(
+        '/antecipacoes/'.$charge->id.'/verificar'
+    );
+
+    \Illuminate\Support\Facades\Http::fake([
+        'https://frotapro-manual-review.invalid/read' =>
+            \Illuminate\Support\Facades\Http::sequence()
+                ->push([
+                    'payments' => [],
+                ])
+                ->push([
+                    'payments' => [[
+                        'orderId' => $charge->number,
+                        'reference' => '123456789',
+                        'requestId' => 'RECOVERY-TEST',
+                        'amount' => '29.90',
+                    ]],
+                ]),
+    ]);
+
+    $this->actingAs(lateAdminUser())
+        ->postJson($url, [])
+        ->assertOk()
+        ->assertJsonPath(
+            'data.outcome',
+            'not_found'
+        )
+        ->assertJsonPath(
+            'data.financial_state_changed',
+            false
+        );
+
+    $this->postJson($url, [])
+        ->assertOk()
+        ->assertJsonPath(
+            'data.outcome',
+            'candidate_found'
+        )
+        ->assertJsonPath(
+            'data.financial_state_changed',
+            false
+        );
+
+    expect($charge->refresh()->status)
+        ->toBe('pending');
+
+    expect($charge->paid_at)->toBeNull();
+    expect($charge->payments()->count())->toBe(0);
+
+    \Illuminate\Support\Facades\Http::assertSentCount(2);
+});
+
+test('advance inspection identifies exact matches divergences and rejects simulations', function () {
+    manualLateVerificationConfig();
+
+    $charge = pendingAdvanceAdminFixture();
+
+    $payment = $charge->payments()->firstOrFail();
+
+    $url = lateAdminUrl(
+        '/antecipacoes/'.$charge->id.'/verificar'
+    );
+
+    $match = [
+        'orderId' => $charge->number,
+        'reference' => $payment->reference,
+        'requestId' => $payment->external_id,
+        'amount' => '29.90',
+    ];
+
+    \Illuminate\Support\Facades\Http::fake([
+        'https://frotapro-manual-review.invalid/read' =>
+            \Illuminate\Support\Facades\Http::sequence()
+                ->push([
+                    'payments' => [
+                        array_replace($match, [
+                            'amount' => '0.01',
+                        ]),
+                    ],
+                ])
+                ->push([
+                    'payments' => [$match],
+                ])
+                ->push([
+                    'payments' => [$match, $match],
+                ]),
+    ]);
+
+    $this->actingAs(lateAdminUser());
+
+    $this->postJson($url, [
+        'amount' => '0.01',
+    ])->assertUnprocessable();
+
+    \Illuminate\Support\Facades\Http::assertNothingSent();
+
+    $this->postJson($url, [])
+        ->assertOk()
+        ->assertJsonPath(
+            'data.outcome',
+            'review'
+        );
+
+    $this->postJson($url, [])
+        ->assertOk()
+        ->assertJsonPath(
+            'data.outcome',
+            'match_found'
+        );
+
+    $this->postJson($url, [])
+        ->assertOk()
+        ->assertJsonPath(
+            'data.outcome',
+            'review'
+        )
+        ->assertJsonPath('data.found', 2);
+
+    $payment->update([
+        'metadata' => [
+            'mock' => true,
+        ],
+    ]);
+
+    $this->postJson($url, [])
+        ->assertUnprocessable();
+
+    expect($charge->refresh()->status)
+        ->toBe('pending');
+
+    expect($payment->refresh()->status)
+        ->toBe('pending');
+
+    expect($charge->paid_at)->toBeNull();
+    expect($payment->paid_at)->toBeNull();
+
+    \Illuminate\Support\Facades\Http::assertSentCount(3);
+});

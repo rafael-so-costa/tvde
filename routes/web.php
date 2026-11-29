@@ -44,7 +44,7 @@ Route::post('/registar', [SaasRegistrationController::class, 'store'])
 Route::view('/login', 'app')->name('login');
 
 Route::post('/login', [AuthController::class, 'login'])
-    ->middleware('guest')
+    ->middleware(['guest', 'throttle:30,1'])
     ->name('login.store');
 
 Route::post('/logout', [AuthController::class, 'logout'])

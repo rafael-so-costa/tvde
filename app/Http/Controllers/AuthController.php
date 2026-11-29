@@ -6,9 +6,15 @@ use App\Http\Requests\LoginRequest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Str;
 
 class AuthController extends Controller
 {
+    private const MAX_LOGIN_ATTEMPTS = 5;
+
+    private const LOGIN_DECAY_SECONDS = 300;
+
     public function login(LoginRequest $request): JsonResponse
     {
         $credentials = [
@@ -17,11 +23,25 @@ class AuthController extends Controller
             'ativo' => true,
         ];
 
+        $throttleKey = $this->throttleKey($request);
+
+        if (RateLimiter::tooManyAttempts($throttleKey, self::MAX_LOGIN_ATTEMPTS)) {
+            $seconds = RateLimiter::availableIn($throttleKey);
+
+            return response()->json([
+                'message' => "Demasiadas tentativas de acesso. Tente novamente em {$seconds} segundos.",
+            ], 429)->header('Retry-After', (string) $seconds);
+        }
+
         if (!Auth::attempt($credentials, $request->boolean('remember'))) {
+            RateLimiter::hit($throttleKey, self::LOGIN_DECAY_SECONDS);
+
             return response()->json([
                 'message' => 'E-mail ou senha inválidos.',
             ], 422);
         }
+
+        RateLimiter::clear($throttleKey);
 
         $request->session()->regenerate();
 
@@ -54,6 +74,13 @@ class AuthController extends Controller
         return response()->json([
             'message' => 'Sessão encerrada com sucesso.',
         ]);
+    }
+
+    private function throttleKey(Request $request): string
+    {
+        return Str::transliterate(
+            Str::lower($request->string('email')->toString()).'|'.$request->ip()
+        );
     }
 
     private function userData(Request $request): array
