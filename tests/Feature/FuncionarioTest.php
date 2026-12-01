@@ -1431,3 +1431,337 @@ test('funcionario aceita telefone internacional', function () {
             '+5511998765432'
         );
 });
+
+
+function s6FuncionarioQuotaTenant(int $limit): Tenant
+{
+    $tenant = criarTenantFuncionario();
+
+    $plan = \App\Models\SaasPlan::create([
+        'codigo' => 's6-funcionarios',
+        'nome' => 'Plano S6 Funcionários',
+        'ativo' => true,
+        'limits' => ['utilizadores' => $limit],
+    ]);
+
+    $tenant->saas_plan_id = $plan->id;
+    $tenant->save();
+
+    return $tenant;
+}
+
+function s6FuncionarioQuotaLimit(Tenant $tenant, int $limit): void
+{
+    $tenant->saasPlan()
+        ->firstOrFail()
+        ->update(['limits' => ['utilizadores' => $limit]]);
+}
+
+function s6FuncionarioQuotaLogin($test, Tenant $tenant): User
+{
+    $admin = criarAdminFuncionario($tenant);
+
+    $test->withHeaders(funcionarioSpaHeaders());
+
+    autenticarFuncionario($test, $admin);
+
+    return $admin;
+}
+
+test('S6 permite cadastro laboral mas bloqueia convite quando quota esta cheia', function () {
+    Queue::fake();
+
+    $tenant = s6FuncionarioQuotaTenant(1);
+
+    s6FuncionarioQuotaLogin($this, $tenant);
+
+    $id = $this->postJson('/api/funcionarios', [
+        'nome' => 'Funcionário sem acesso',
+        'email' => 's6-sem-acesso@example.test',
+    ])->assertCreated()->json('data.id');
+
+    $this->postJson("/api/funcionarios/{$id}/acesso", [])
+        ->assertForbidden()
+        ->assertJsonPath('code', 'SAAS_PLAN_LIMIT_REACHED')
+        ->assertJsonPath('resource', 'utilizadores')
+        ->assertJsonPath('limit', 1)
+        ->assertJsonPath('used', 1);
+
+    expect(
+        Funcionario::findOrFail($id)->user_id
+    )->toBeNull();
+
+    $this->assertDatabaseMissing('funcionario_invitations', [
+        'funcionario_id' => $id,
+    ]);
+
+    Queue::assertNotPushed(SendFuncionarioInvitation::class);
+});
+
+test('S6 convite nao reserva vaga e aceitacao revalida capacidade', function () {
+    Queue::fake();
+
+    $tenant = s6FuncionarioQuotaTenant(2);
+
+    s6FuncionarioQuotaLogin($this, $tenant);
+
+    $first = criarFuncionarioDireto($tenant, [
+        'email' => 's6-primeiro@example.test',
+    ]);
+
+    $second = criarFuncionarioDireto($tenant, [
+        'email' => 's6-segundo@example.test',
+    ]);
+
+    $tokens = [];
+
+    foreach ([$first, $second] as $employee) {
+        $this->postJson(
+            "/api/funcionarios/{$employee->id}/acesso",
+            []
+        )->assertStatus(202);
+
+        $invitation = FuncionarioInvitation::query()
+            ->where('funcionario_id', $employee->id)
+            ->firstOrFail();
+
+        $tokens[] = Crypt::decryptString(
+            $invitation->token_ciphertext
+        );
+    }
+
+    expect($tenant->tenantUsers()->where('status', 'ativo')->count())
+        ->toBe(1);
+
+    $payload = [
+        'password' => 'NovaSenha123!',
+        'password_confirmation' => 'NovaSenha123!',
+    ];
+
+    $this->postJson(
+        "/api/funcionario-convites/{$tokens[0]}/aceitar",
+        $payload
+    )->assertSuccessful();
+
+    $this->postJson(
+        "/api/funcionario-convites/{$tokens[1]}/aceitar",
+        $payload
+    )->assertForbidden()
+        ->assertJsonPath('code', 'SAAS_PLAN_LIMIT_REACHED')
+        ->assertJsonPath('used', 2);
+
+    expect($second->fresh()->user_id)->toBeNull();
+
+    $this->assertDatabaseMissing('users', [
+        'email' => $second->email,
+    ]);
+
+    $invitation = FuncionarioInvitation::query()
+        ->where('funcionario_id', $second->id)
+        ->firstOrFail();
+
+    expect($invitation->accepted_at)->toBeNull();
+    expect($invitation->revoked_at)->toBeNull();
+    expect($invitation->token_ciphertext)->not->toBeNull();
+
+    $this->patchJson(
+        "/api/funcionarios/{$first->id}/acesso",
+        ['ativo' => false]
+    )->assertOk();
+
+    $this->postJson(
+        "/api/funcionario-convites/{$tokens[1]}/aceitar",
+        $payload
+    )->assertSuccessful();
+
+    expect($second->fresh()->user_id)->not->toBeNull();
+
+    expect($tenant->tenantUsers()->where('status', 'ativo')->count())
+        ->toBe(2);
+});
+
+test('S6 reenvio bloqueado conserva convite anterior', function () {
+    Queue::fake();
+
+    $tenant = s6FuncionarioQuotaTenant(2);
+
+    s6FuncionarioQuotaLogin($this, $tenant);
+
+    $employee = criarFuncionarioDireto($tenant, [
+        'email' => 's6-reenvio@example.test',
+    ]);
+
+    $this->postJson(
+        "/api/funcionarios/{$employee->id}/acesso",
+        []
+    )->assertStatus(202);
+
+    $invitation = FuncionarioInvitation::query()
+        ->where('funcionario_id', $employee->id)
+        ->firstOrFail();
+
+    $originalToken = $invitation->token_hash;
+
+    s6FuncionarioQuotaLimit($tenant, 1);
+
+    $this->postJson(
+        "/api/funcionarios/{$employee->id}/acesso/reenviar",
+        []
+    )->assertForbidden()
+        ->assertJsonPath('code', 'SAAS_PLAN_LIMIT_REACHED');
+
+    $invitation->refresh();
+
+    expect($invitation->revoked_at)->toBeNull();
+    expect($invitation->token_hash)->toBe($originalToken);
+
+    s6FuncionarioQuotaLimit($tenant, 2);
+
+    $this->postJson(
+        "/api/funcionarios/{$employee->id}/acesso/reenviar",
+        []
+    )->assertStatus(202);
+
+    expect($invitation->fresh()->revoked_at)->not->toBeNull();
+});
+
+test('S6 associacao de conta existente respeita ocupacao real da quota', function (
+    ?string $membershipStatus,
+    int $limit,
+    bool $allowed
+) {
+    $tenant = s6FuncionarioQuotaTenant($limit);
+
+    s6FuncionarioQuotaLogin($this, $tenant);
+
+    $existing = criarUsuarioFuncionario(
+        's6-existente@example.test'
+    );
+
+    $other = criarTenantFuncionario(
+        'Outra organização S6',
+        'outra-organizacao-s6'
+    );
+
+    associarUsuarioTenantFuncionario(
+        $existing,
+        $other
+    );
+
+    if ($membershipStatus !== null) {
+        associarUsuarioTenantFuncionario(
+            $existing,
+            $tenant,
+            false,
+            $membershipStatus
+        );
+    }
+
+    $employee = criarFuncionarioDireto($tenant, [
+        'email' => $existing->email,
+    ]);
+
+    $before = $tenant->tenantUsers()
+        ->where('status', 'ativo')
+        ->count();
+
+    $response = $this->postJson(
+        "/api/funcionarios/{$employee->id}/acesso",
+        ['confirm_existing_user' => true]
+    );
+
+    if (!$allowed) {
+        $response->assertForbidden()
+            ->assertJsonPath('code', 'SAAS_PLAN_LIMIT_REACHED');
+
+        expect($employee->fresh()->user_id)->toBeNull();
+
+        expect($tenant->tenantUsers()->where('status', 'ativo')->count())
+            ->toBe($before);
+
+        if ($membershipStatus === 'inativo') {
+            $this->assertDatabaseHas('tenant_users', [
+                'tenant_id' => $tenant->id,
+                'user_id' => $existing->id,
+                'status' => 'inativo',
+            ]);
+        }
+
+        return;
+    }
+
+    $response->assertOk()
+        ->assertJsonPath('data.mode', 'linked_existing');
+
+    expect($employee->fresh()->user_id)->toBe($existing->id);
+
+    $expected = $before + (
+        $membershipStatus === 'ativo' ? 0 : 1
+    );
+
+    expect($tenant->tenantUsers()->where('status', 'ativo')->count())
+        ->toBe($expected);
+})->with([
+    'conta de outra organizacao sem vaga' => [null, 1, false],
+    'conta inativa sem vaga' => ['inativo', 1, false],
+    'conta ja ativa mesmo acima da quota' => ['ativo', 1, true],
+    'conta de outra organizacao com vaga' => [null, 2, true],
+]);
+
+test('S6 reativacao exige vaga mas suspensao e operacao idempotente continuam permitidas', function () {
+    $tenant = s6FuncionarioQuotaTenant(1);
+
+    s6FuncionarioQuotaLogin($this, $tenant);
+
+    $user = criarUsuarioFuncionario(
+        's6-reativacao@example.test'
+    );
+
+    $membership = associarUsuarioTenantFuncionario(
+        $user,
+        $tenant,
+        false,
+        'inativo'
+    );
+
+    atribuirRoleFuncionario(
+        $user,
+        $tenant,
+        'funcionario'
+    );
+
+    $employee = criarFuncionarioDireto($tenant, [
+        'email' => $user->email,
+        'user_id' => $user->id,
+    ]);
+
+    $url = "/api/funcionarios/{$employee->id}/acesso";
+
+    $this->patchJson($url, ['ativo' => true])
+        ->assertForbidden()
+        ->assertJsonPath('code', 'SAAS_PLAN_LIMIT_REACHED');
+
+    expect($membership->fresh()->status)->toBe('inativo');
+
+    s6FuncionarioQuotaLimit($tenant, 2);
+
+    $this->patchJson($url, ['ativo' => true])
+        ->assertOk();
+
+    expect($membership->fresh()->status)->toBe('ativo');
+
+    s6FuncionarioQuotaLimit($tenant, 1);
+
+    $this->patchJson($url, ['ativo' => true])
+        ->assertOk();
+
+    $this->patchJson($url, ['ativo' => false])
+        ->assertOk();
+
+    expect($membership->fresh()->status)->toBe('inativo');
+
+    expect($tenant->tenantUsers()->where('status', 'ativo')->count())
+        ->toBe(1);
+
+    expect($user->fresh()->ativo)->toBeTrue();
+});

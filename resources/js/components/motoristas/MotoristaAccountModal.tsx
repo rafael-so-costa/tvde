@@ -2,6 +2,7 @@ import axios from 'axios';
 import { FormEvent, useEffect, useState } from 'react';
 import { KeyRound, LoaderCircle, X } from 'lucide-react';
 import api from '../../lib/api';
+import { useSaasQuota, isSaasQuotaError } from '../../lib/useSaasQuota';
 import type { Motorista } from '../../types/motorista';
 
 interface Props {
@@ -22,6 +23,15 @@ export default function MotoristaAccountModal({
     const [error, setError] = useState('');
     const [submitting, setSubmitting] = useState(false);
 
+    const quotaQuery = useSaasQuota(
+        'utilizadores',
+        open && Boolean(motorista) && !motorista?.user_id
+    );
+
+    const quotaBlocked =
+        quotaQuery.quotaAvailable &&
+        !quotaQuery.canCreate;
+
     useEffect(() => {
         if (open) {
             setPassword('');
@@ -39,6 +49,14 @@ export default function MotoristaAccountModal({
 
     async function handleSubmit(event: FormEvent) {
         event.preventDefault();
+
+        if (!hasAccount && quotaBlocked) {
+            setError(
+                'O plano atingiu o limite de utilizadores. Liberte uma vaga ou altere o plano.'
+            );
+
+            return;
+        }
 
         setError('');
         setSubmitting(true);
@@ -61,9 +79,22 @@ export default function MotoristaAccountModal({
                 );
             }
 
+            if (!hasAccount) {
+                await quotaQuery.refreshQuota();
+            }
+
             await onSuccess();
             onClose();
         } catch (exception) {
+            if (isSaasQuotaError(exception, 'utilizadores')) {
+                setError(
+                    'O plano atingiu o limite de utilizadores. Liberte uma vaga ou contacte o administrador.'
+                );
+
+                await quotaQuery.refreshQuota();
+                return;
+            }
+
             if (axios.isAxiosError(exception)) {
                 const response = exception.response?.data;
 
@@ -131,6 +162,27 @@ export default function MotoristaAccountModal({
                             </div>
                         )}
 
+                    {!hasAccount && quotaQuery.quota && (
+                        <div
+                            role="status"
+                            className={`mb-4 rounded-xl border p-3 text-sm ${
+                                quotaBlocked
+                                    ? 'border-red-200 bg-red-50 text-red-700'
+                                    : 'border-slate-200 bg-slate-50 text-slate-700'
+                            }`}
+                        >
+                            <p className="font-semibold">
+                                Utilizadores: {quotaQuery.quota.used} / {quotaQuery.quota.limit ?? '∞'}
+                            </p>
+
+                            <p className="mt-1">
+                                {quotaBlocked
+                                    ? 'Limite atingido. Não é possível criar uma nova conta.'
+                                    : 'A criação desta conta utiliza uma vaga de acesso.'}
+                            </p>
+                        </div>
+                    )}
+
                     {error && (
                         <div className="mb-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
                             {error}
@@ -190,6 +242,7 @@ export default function MotoristaAccountModal({
                             type="submit"
                             disabled={
                                 submitting ||
+                                (!hasAccount && quotaBlocked) ||
                                 (!hasAccount &&
                                     !motorista.email)
                             }

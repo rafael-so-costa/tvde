@@ -27,6 +27,8 @@ import {
 import EmpresaFormModal from "../components/empresas/EmpresaFormModal";
 import { useTenant } from "../contexts/TenantContext";
 import api from "../lib/api";
+import SaasQuotaNotice from "../components/SaasQuotaNotice";
+import { useSaasQuota, isSaasQuotaError } from "../lib/useSaasQuota";
 
 import type {
     Empresa,
@@ -85,6 +87,12 @@ export default function EmpresasPage() {
     const queryClient =
         useQueryClient();
 
+    const quotaQuery = useSaasQuota("empresas");
+
+    const quotaForbidden =
+        axios.isAxiosError(quotaQuery.error) &&
+        quotaQuery.error.response?.status === 403;
+
     const [
         search,
         setSearch,
@@ -132,31 +140,7 @@ export default function EmpresasPage() {
             );
         }
 
-        if(
-            searchParams.get(
-                "novo"
-            ) ===
-            "1"
-        ){
-            setEditing(null);
-            setFormOpen(true);
 
-            const next=
-                new URLSearchParams(
-                    searchParams
-                );
-
-            next.delete(
-                "novo"
-            );
-
-            setSearchParams(
-                next,
-                {
-                    replace:true,
-                }
-            );
-        }
     },[
         searchParams,
         setSearchParams,
@@ -241,6 +225,8 @@ export default function EmpresasPage() {
                         ],
                     });
 
+                await quotaQuery.refreshQuota();
+
                 setDeleting(
                     null
                 );
@@ -313,9 +299,43 @@ export default function EmpresasPage() {
             ?.meta;
 
     const canCreate =
-        empresaMeta
-            ?.can_create ??
-        false;
+        empresaMeta?.can_create === true &&
+        !empresasQuery.isError &&
+        quotaQuery.canCreate && !quotaForbidden &&
+        !quotaQuery.isFetching;
+
+    useEffect(() => {
+        if (searchParams.get("novo") !== "1" || !tenant?.id) {
+            return;
+        }
+
+        if (
+            empresasQuery.isPending ||
+            empresasQuery.isFetching ||
+            quotaQuery.isPending ||
+            quotaQuery.isFetching
+        ) {
+            return;
+        }
+
+        if (canCreate) {
+            setEditing(null);
+            setFormOpen(true);
+        }
+
+        const next = new URLSearchParams(searchParams);
+        next.delete("novo");
+        setSearchParams(next, { replace: true });
+    }, [
+        searchParams,
+        setSearchParams,
+        tenant?.id,
+        canCreate,
+        empresasQuery.isPending,
+        empresasQuery.isFetching,
+        quotaQuery.isPending,
+        quotaQuery.isFetching,
+    ]);
 
     const canDelete =
         empresaMeta
@@ -414,8 +434,23 @@ export default function EmpresasPage() {
                 );
             }
 
-            saved = await createMutation.mutateAsync(payload);
-            created = true;
+            try {
+                saved = await createMutation.mutateAsync(payload);
+                created = true;
+            } catch (error) {
+                if (isSaasQuotaError(error, "empresas")) {
+                    await Promise.all([
+                        quotaQuery.refreshQuota(),
+                        queryClient.invalidateQueries({
+                            queryKey: ["empresas", tenant?.id],
+                        }),
+                    ]);
+                }
+
+                throw error;
+            }
+
+            await quotaQuery.refreshQuota();
         }
 
         try {
@@ -508,22 +543,34 @@ export default function EmpresasPage() {
                     </p>
                 </div>
 
-                {canCreate && (
-                    <button
-                        type="button"
-                        onClick={
-                            openCreate
-                        }
-                        className="flex h-11 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/20 transition hover:bg-indigo-700"
-                    >
-                        <Plus className="h-5 w-5" />
-
-                        Nova empresa
-                    </button>
-                )}
+                {!quotaForbidden && (
+<button
+                    type="button"
+                    disabled={!canCreate}
+                    onClick={openCreate}
+                    className="flex h-11 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/20 transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none"
+                >
+                    <Plus className="h-5 w-5" />
+                    Nova empresa
+                </button>
+)}
             </div>
 
-            {!canCreate &&
+            {!quotaForbidden && (
+<SaasQuotaNotice
+                quota={quotaQuery.quota}
+                loading={quotaQuery.isPending || quotaQuery.isFetching}
+                failed={quotaQuery.isError}
+                onRetry={() => {
+                    void Promise.all([
+                        quotaQuery.refreshQuota(),
+                        empresasQuery.refetch(),
+                    ]);
+                }}
+            />
+)}
+
+            {empresaMeta?.can_create === false &&
                 empresaMeta &&
                 !empresaMeta
                     .multi_company_enabled && (
@@ -609,13 +656,15 @@ export default function EmpresasPage() {
 
                     <button
                         type="button"
-                        onClick={() =>
-                            empresasQuery
-                                .refetch()
-                        }
+                        onClick={() => {
+                            void Promise.all([
+                                empresasQuery.refetch(),
+                                quotaQuery.refreshQuota(),
+                            ]);
+                        }}
                         disabled={
-                            empresasQuery
-                                .isFetching
+                            empresasQuery.isFetching ||
+                            quotaQuery.isFetching
                         }
                         className="flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 text-sm font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
                     >

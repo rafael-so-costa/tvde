@@ -134,31 +134,34 @@ class SaasEntitlementService
 
     public function usage(
         Tenant $tenant,
-        string $resource
+        string $resource,
+        bool $currentRead = false
     ): int {
-        return match ($resource) {
-            'empresas' => $tenant
-                ->empresas()
-                ->count(),
+        $query = match ($resource) {
+            'empresas' => $tenant->empresas(),
 
-            'veiculos' => $tenant
-                ->veiculos()
-                ->count(),
+            'veiculos' => $tenant->veiculos(),
 
-            'motoristas' => $tenant
-                ->motoristas()
-                ->count(),
+            'motoristas' => $tenant->motoristas(),
 
-            'utilizadores' => $tenant
-                ->tenantUsers()
-                ->where(
-                    'status',
-                    'ativo'
-                )
-                ->count(),
+            'utilizadores' => $tenant->tenantUsers()
+                ->where('status', 'ativo'),
 
-            default => 0,
+            default => null,
         };
+
+        if ($query === null) {
+            return 0;
+        }
+
+        // Locking reads avoid a stale transaction snapshot.
+        // Use only inside a protected mutation transaction.
+        return $currentRead
+            ? $query->toBase()
+                ->sharedLock()
+                ->get(['id'])
+                ->count()
+            : $query->count();
     }
 
     public function canCreate(
@@ -178,6 +181,56 @@ class SaasEntitlementService
             $tenant,
             $resource
         ) < $limit;
+    }
+
+    public function effectiveLimit(
+        Tenant $tenant,
+        string $resource
+    ): ?int {
+        $limit = $this->limit($tenant, $resource);
+
+        if (
+            $resource === 'empresas' &&
+            ! $this->multiCompanyEnabled($tenant)
+        ) {
+            return min($limit ?? 1, 1);
+        }
+
+        return $limit;
+    }
+
+    public function quota(
+        Tenant $tenant,
+        string $resource
+    ): array {
+        if (! in_array($resource, [
+            'empresas',
+            'motoristas',
+            'veiculos',
+            'utilizadores',
+        ], true)) {
+            throw new \InvalidArgumentException(
+                'Recurso de quota inválido.'
+            );
+        }
+
+        $limit = $this->effectiveLimit($tenant, $resource);
+        $used = $this->usage($tenant, $resource);
+
+        return [
+            'tenant_id' => (string) $tenant->id,
+            'resource' => $resource,
+            'used' => $used,
+            'limit' => $limit,
+            'remaining' => $limit === null
+                ? null
+                : max(0, $limit - $used),
+            'can_create' => $limit === null
+                || $used < $limit,
+            'excess' => $limit === null
+                ? 0
+                : max(0, $used - $limit),
+        ];
     }
 
     public function multiCompanyEnabled(

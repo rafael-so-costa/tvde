@@ -97,7 +97,8 @@ class FuncionarioService
         string $actorId,
         array $data
     ): Funcionario {
-        return DB::transaction(
+        return app(SaasQuotaGuard::class)->withinTenant(
+            $funcionario->tenant_id,
             function() use(
                 $funcionario,
                 $actorId,
@@ -206,7 +207,8 @@ class FuncionarioService
         string $estado,
         ?string $dataSaida=null
     ): Funcionario {
-        return DB::transaction(
+        return app(SaasQuotaGuard::class)->withinTenant(
+            $funcionario->tenant_id,
             function() use(
                 $funcionario,
                 $actorId,

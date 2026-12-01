@@ -24,6 +24,8 @@ import {
     UserRound,
 } from 'lucide-react';
 import api from '../lib/api';
+import SaasQuotaNotice from '../components/SaasQuotaNotice';
+import { useSaasQuota, isSaasQuotaError } from '../lib/useSaasQuota';
 import { useTenant } from '../contexts/TenantContext';
 import MotoristaFormModal from '../components/motoristas/MotoristaFormModal';
 import MotoristaAccountModal from '../components/motoristas/MotoristaAccountModal';
@@ -61,6 +63,11 @@ function apiError(error: unknown): string {
 export default function MotoristasPage() {
     const { tenant } = useTenant();
     const queryClient = useQueryClient();
+    const quotaQuery = useSaasQuota('motoristas');
+
+    const quotaForbidden =
+        axios.isAxiosError(quotaQuery.error) &&
+        quotaQuery.error.response?.status === 403;
 
     const [search, setSearch] = useState('');
     const [formOpen, setFormOpen] = useState(false);
@@ -91,31 +98,7 @@ export default function MotoristasPage() {
             );
         }
 
-        if(
-            searchParams.get(
-                'novo'
-            ) ===
-            '1'
-        ){
-            setEditing(null);
-            setFormOpen(true);
 
-            const next=
-                new URLSearchParams(
-                    searchParams
-                );
-
-            next.delete(
-                'novo'
-            );
-
-            setSearchParams(
-                next,
-                {
-                    replace:true,
-                }
-            );
-        }
     },[
         searchParams,
         setSearchParams,
@@ -136,6 +119,45 @@ export default function MotoristasPage() {
                 .data as Motorista[];
         },
     });
+
+    const canCreate =
+        Boolean(tenant?.id) &&
+        motoristasQuery.isSuccess &&
+        quotaQuery.canCreate && !quotaForbidden &&
+        !quotaQuery.isFetching;
+
+    useEffect(() => {
+        if (!tenant?.id || searchParams.get('novo') !== '1') {
+            return;
+        }
+
+        if (
+            motoristasQuery.isPending ||
+            motoristasQuery.isFetching ||
+            quotaQuery.isPending ||
+            quotaQuery.isFetching
+        ) {
+            return;
+        }
+
+        if (canCreate) {
+            setEditing(null);
+            setFormOpen(true);
+        }
+
+        const next = new URLSearchParams(searchParams);
+        next.delete('novo');
+        setSearchParams(next, { replace: true });
+    }, [
+        tenant?.id,
+        searchParams,
+        setSearchParams,
+        canCreate,
+        motoristasQuery.isPending,
+        motoristasQuery.isFetching,
+        quotaQuery.isPending,
+        quotaQuery.isFetching,
+    ]);
 
     const createMutation = useMutation({
         mutationFn: async (
@@ -228,12 +250,15 @@ export default function MotoristasPage() {
     });
 
     async function refresh() {
-        await queryClient.invalidateQueries({
-            queryKey: [
-                'motoristas',
-                tenant?.id,
-            ],
-        });
+        await Promise.all([
+            queryClient.invalidateQueries({
+                queryKey: [
+                    'motoristas',
+                    tenant?.id,
+                ],
+            }),
+            quotaQuery.refreshQuota(),
+        ]);
     }
 
     async function save(
@@ -250,12 +275,28 @@ export default function MotoristasPage() {
                     payload,
                 });
         } else {
-            motorista =
-                await createMutation.mutateAsync(
-                    payload
+            if (!canCreate) {
+                throw new Error(
+                    'Não existe capacidade disponível ou não foi possível validar os limites do plano.'
                 );
+            }
 
-            created = true;
+            try {
+                motorista =
+                    await createMutation.mutateAsync(
+                        payload
+                    );
+
+                created = true;
+            } catch (error) {
+                if (isSaasQuotaError(error, 'motoristas')) {
+                    await refresh();
+                }
+
+                throw error;
+            }
+
+            await quotaQuery.refreshQuota();
         }
 
         try {
@@ -274,6 +315,8 @@ export default function MotoristasPage() {
                     )
                     .catch(() => undefined);
             }
+
+            await refresh();
 
             throw error;
         }
@@ -359,18 +402,36 @@ export default function MotoristasPage() {
                     </p>
                 </div>
 
-                <button
+                {!quotaForbidden && (
+<button
                     type="button"
+                    disabled={!canCreate}
                     onClick={() => {
+                        if (!canCreate) {
+                            return;
+                        }
+
                         setEditing(null);
                         setFormOpen(true);
                     }}
-                    className="h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold flex items-center gap-2"
+                    className="h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold flex items-center gap-2 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                     <Plus className="w-5 h-5" />
                     Novo motorista
                 </button>
+)}
             </div>
+
+            {!quotaForbidden && (
+<SaasQuotaNotice
+                quota={quotaQuery.quota}
+                loading={quotaQuery.isPending || quotaQuery.isFetching}
+                failed={quotaQuery.isError}
+                onRetry={() => {
+                    void refresh();
+                }}
+            />
+)}
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
                 <Stat

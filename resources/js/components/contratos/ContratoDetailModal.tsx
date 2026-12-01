@@ -35,6 +35,10 @@ import {
 } from "lucide-react";
 
 import api from "../../lib/api";
+import {
+    useSaasQuota,
+    isSaasQuotaError,
+} from "../../lib/useSaasQuota";
 
 import ChecklistFormModal from "../checklists/ChecklistFormModal";
 import RelatedContractActionModal from "./RelatedContractActionModal";
@@ -2149,8 +2153,39 @@ function DriverAccessActionModal({
     const status =
         query.data;
 
+    const quotaQuery = useSaasQuota(
+        "utilizadores",
+        status?.pode_criar === true &&
+            status?.concluido !== true &&
+            Boolean(status?.email) &&
+            !query.isError
+    );
+
+    const quotaBlocked =
+        status?.pode_criar === true &&
+        status?.concluido !== true &&
+        quotaQuery.quotaAvailable &&
+        !quotaQuery.canCreate;
+
+    const quotaChecking =
+        status?.pode_criar === true &&
+        status?.concluido !== true &&
+        quotaQuery.isFetching;
+
     async function execute() {
-        if (!status) {
+        if (!status || submitting || query.isError) {
+            return;
+        }
+
+        if (quotaChecking) {
+            return;
+        }
+
+        if (quotaBlocked) {
+            setLocalError(
+                "O plano atingiu o limite de utilizadores. Liberte uma vaga ou contacte o administrador."
+            );
+
             return;
         }
 
@@ -2211,10 +2246,27 @@ function DriverAccessActionModal({
                     : {},
             );
 
+            if (status.pode_criar) {
+                void quotaQuery.refreshQuota();
+            }
+
+            setPassword("");
+            setConfirmation("");
+
             await onUpdated();
         } catch (
             requestError
         ) {
+            if (isSaasQuotaError(requestError, "utilizadores")) {
+                setLocalError(
+                    "O plano atingiu o limite de utilizadores. Não foi possível criar o acesso. A etapa permanece pendente. Liberte uma vaga ou contacte o administrador."
+                );
+
+                void quotaQuery.refreshQuota();
+
+                return;
+            }
+
             setLocalError(
                 apiError(
                     requestError,
@@ -2344,6 +2396,59 @@ function DriverAccessActionModal({
                                         O motorista ainda não possui conta. Defina uma senha inicial para criar o acesso completo agora.
                                     </div>
 
+                                    {quotaQuery.quota && (
+                                        <div
+                                            role="status"
+                                            aria-live="polite"
+                                            aria-busy={quotaChecking}
+                                            data-workflow-quota={
+                                                quotaBlocked
+                                                    ? "blocked"
+                                                    : "available"
+                                            }
+                                            className={`rounded-xl border p-4 text-sm ${
+                                                quotaBlocked
+                                                    ? "border-red-200 bg-red-50 text-red-700"
+                                                    : "border-slate-200 bg-slate-50 text-slate-700"
+                                            }`}
+                                        >
+                                            <p className="font-semibold">
+                                                Utilizadores: {quotaQuery.quota.used} / {quotaQuery.quota.limit ?? "∞"}
+                                            </p>
+
+                                            <p className="mt-1">
+                                                {quotaBlocked
+                                                    ? "Limite do plano atingido. O item permanece pendente enquanto não for possível criar o acesso."
+                                                    : quotaQuery.quota.limit === null
+                                                        ? "O plano não tem limite de utilizadores."
+                                                        : "A criação desta conta utiliza uma vaga de acesso."}
+                                            </p>
+
+                                            <button
+                                                type="button"
+                                                disabled={submitting || quotaChecking}
+                                                onClick={() => {
+                                                    setLocalError(null);
+                                                    void quotaQuery.refreshQuota();
+                                                }}
+                                                className="mt-3 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50"
+                                            >
+                                                {quotaChecking
+                                                    ? "A atualizar..."
+                                                    : "Atualizar disponibilidade"}
+                                            </button>
+                                        </div>
+                                    )}
+
+                                    {quotaChecking && !quotaQuery.quota && (
+                                        <p
+                                            role="status"
+                                            className="text-sm text-slate-500"
+                                        >
+                                            A consultar a disponibilidade do plano...
+                                        </p>
+                                    )}
+
                                     <div className="grid gap-4 sm:grid-cols-2">
                                         <label>
                                             <span className="mb-1.5 block text-sm font-medium text-slate-700">
@@ -2413,7 +2518,10 @@ function DriverAccessActionModal({
                             )}
 
                             {localError && (
-                                <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                                <div
+                                    role="alert"
+                                    className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+                                >
                                     {
                                         localError
                                     }
@@ -2439,7 +2547,9 @@ function DriverAccessActionModal({
                                     <button
                                         type="button"
                                         disabled={
-                                            submitting
+                                            submitting ||
+                                            quotaBlocked ||
+                                            quotaChecking
                                         }
                                         onClick={
                                             execute

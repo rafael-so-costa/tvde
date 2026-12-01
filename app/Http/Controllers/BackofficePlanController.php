@@ -82,39 +82,42 @@ class BackofficePlanController extends Controller
         UpdateBackofficePlanRequest $request,
         string $id
     ): JsonResponse {
-        $plan = SaasPlan::query()
-            ->findOrFail(
-                $id
+        return \Illuminate\Support\Facades\DB::transaction(function () use ($request, $id): JsonResponse {
+            $plan = SaasPlan::query()
+                ->lockForUpdate()
+                ->findOrFail(
+                    $id
+                );
+
+            $data =
+                $request->validated();
+
+            $this->guardStarterPlan(
+                $plan,
+                $data
             );
 
-        $data =
-            $request->validated();
+            $plan->fill(
+                $data
+            );
 
-        $this->guardStarterPlan(
-            $plan,
-            $data
-        );
+            $plan->save();
 
-        $plan->fill(
-            $data
-        );
+            $plan->refresh();
 
-        $plan->save();
+            $plan->loadCount(
+                'tenants'
+            );
 
-        $plan->refresh();
+            return response()->json([
+                'message' => 'Plano atualizado com sucesso.',
 
-        $plan->loadCount(
-            'tenants'
-        );
-
-        return response()->json([
-            'message' => 'Plano atualizado com sucesso.',
-
-            'data' => $this
-                ->serializePlan(
-                    $plan
-                ),
-        ]);
+                'data' => $this
+                    ->serializePlan(
+                        $plan
+                    ),
+            ]);
+        });
     }
 
     private function guardStarterPlan(

@@ -758,6 +758,17 @@ Route::middleware('auth:sanctum')->group(function () {
         require __DIR__.'/financeiro.php';
 
         Route::get(
+            '/saas/quotas/{resource}',
+            [\App\Http\Controllers\SaasQuotaController::class, 'show']
+        )->whereIn('resource', [
+            'empresas',
+            'motoristas',
+            'veiculos',
+            'utilizadores',
+        ]);
+
+
+        Route::get(
             '/onboarding/progresso',
             [
                 SaasOnboardingController::class,

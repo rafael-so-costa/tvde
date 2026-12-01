@@ -28,6 +28,8 @@ import {
     UserRound,
 } from 'lucide-react';
 import api from '../lib/api';
+import SaasQuotaNotice from '../components/SaasQuotaNotice';
+import { useSaasQuota, isSaasQuotaError } from '../lib/useSaasQuota';
 import {
     useTenant,
 } from '../contexts/TenantContext';
@@ -128,6 +130,12 @@ export default function VeiculosPage() {
     const queryClient =
         useQueryClient();
 
+    const quotaQuery = useSaasQuota('veiculos');
+
+    const quotaForbidden =
+        axios.isAxiosError(quotaQuery.error) &&
+        quotaQuery.error.response?.status === 403;
+
     const [search, setSearch] =
         useState('');
 
@@ -167,31 +175,7 @@ export default function VeiculosPage() {
             );
         }
 
-        if(
-            searchParams.get(
-                'novo'
-            ) ===
-            '1'
-        ){
-            setEditing(null);
-            setFormOpen(true);
 
-            const next=
-                new URLSearchParams(
-                    searchParams
-                );
-
-            next.delete(
-                'novo'
-            );
-
-            setSearchParams(
-                next,
-                {
-                    replace:true,
-                }
-            );
-        }
     },[
         searchParams,
         setSearchParams,
@@ -236,6 +220,48 @@ export default function VeiculosPage() {
                     .data as Proprietario[];
             },
         });
+
+    const canCreate =
+        Boolean(tenant?.id) &&
+        veiculosQuery.isSuccess &&
+        quotaQuery.canCreate &&
+        !quotaQuery.isFetching &&
+        !quotaForbidden;
+
+    useEffect(() => {
+        if (!tenant?.id || searchParams.get('novo') !== '1') {
+            return;
+        }
+
+        if (
+            veiculosQuery.isPending ||
+            veiculosQuery.isFetching ||
+            quotaQuery.isPending ||
+            quotaQuery.isFetching
+        ) {
+            return;
+        }
+
+        if (canCreate) {
+            setEditing(null);
+            setFormOpen(true);
+        }
+
+        const next = new URLSearchParams(searchParams);
+
+        next.delete('novo');
+
+        setSearchParams(next, { replace: true });
+    }, [
+        tenant?.id,
+        searchParams,
+        setSearchParams,
+        canCreate,
+        veiculosQuery.isPending,
+        veiculosQuery.isFetching,
+        quotaQuery.isPending,
+        quotaQuery.isFetching,
+    ]);
 
     const createMutation =
         useMutation({
@@ -302,13 +328,17 @@ export default function VeiculosPage() {
         });
 
     async function refresh() {
-        await queryClient
-            .invalidateQueries({
+        await Promise.all([
+            queryClient.invalidateQueries({
                 queryKey: [
                     'veiculos',
                     tenant?.id,
                 ],
-            });
+            }),
+            quotaForbidden
+                ? Promise.resolve()
+                : quotaQuery.refreshQuota(),
+        ]);
     }
 
     async function save(
@@ -321,10 +351,21 @@ export default function VeiculosPage() {
                     payload,
                 });
         } else {
-            await createMutation
-                .mutateAsync(
-                    payload
+            if (!canCreate) {
+                throw new Error(
+                    'Não existe capacidade disponível ou não foi possível validar os limites do plano.'
                 );
+            }
+
+            try {
+                await createMutation.mutateAsync(payload);
+            } catch (error) {
+                if (isSaasQuotaError(error, 'veiculos')) {
+                    await refresh();
+                }
+
+                throw error;
+            }
         }
 
         await refresh();
@@ -399,6 +440,17 @@ export default function VeiculosPage() {
 
     return (
         <div className="max-w-7xl mx-auto">
+            {!quotaForbidden && (
+                <SaasQuotaNotice
+                    quota={quotaQuery.quota}
+                    loading={quotaQuery.isPending || quotaQuery.isFetching}
+                    failed={quotaQuery.isError}
+                    onRetry={() => {
+                        void refresh();
+                    }}
+                />
+            )}
+
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-8">
                 <div>
                     <p className="text-sm font-medium text-indigo-600 mb-2">
@@ -418,17 +470,24 @@ export default function VeiculosPage() {
                     </p>
                 </div>
 
-                <button
-                    type="button"
-                    onClick={() => {
-                        setEditing(null);
-                        setFormOpen(true);
-                    }}
-                    className="h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/20"
-                >
-                    <Plus className="w-5 h-5" />
-                    Novo veículo
-                </button>
+                {!quotaForbidden && (
+                    <button
+                        type="button"
+                        disabled={!canCreate}
+                        onClick={() => {
+                            if (!canCreate) {
+                                return;
+                            }
+
+                            setEditing(null);
+                            setFormOpen(true);
+                        }}
+                        className="h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold flex items-center justify-center gap-2 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                        <Plus className="w-5 h-5" />
+                        Novo veículo
+                    </button>
+                )}
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">

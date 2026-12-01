@@ -781,3 +781,154 @@ test(
             ->assertNotFound();
     }
 );
+
+
+test('S6 quota protege acesso pelo checklist sem concluir etapa indevidamente', function (bool $viaChecklist) {
+    $tenant = workflowActionTenant(
+        'Tenant quota workflow',
+        's6-quota-workflow'
+    );
+
+    $plan = \App\Models\SaasPlan::create([
+        'codigo' => 's6-workflow',
+        'nome' => 'Plano S6 workflow',
+        'ativo' => true,
+        'limits' => ['utilizadores' => 1],
+    ]);
+
+    $tenant->update([
+        'saas_plan_id' => $plan->id,
+    ]);
+
+    $admin = workflowActionAdmin(
+        $tenant,
+        'admin.s6.workflow@frotapro.test'
+    );
+
+    workflowActionMotoristaRole();
+
+    $motorista = workflowActionMotorista(
+        $tenant,
+        'criar'
+    );
+
+    $contrato = workflowActionContrato(
+        $tenant,
+        $motorista
+    );
+
+    [$run, $item] = workflowActionProcess(
+        $tenant,
+        $contrato
+    );
+
+    $before = $run->status;
+
+    $counts = [];
+
+    foreach ([
+        'users',
+        'profiles',
+        'tenant_users',
+        'user_roles',
+    ] as $table) {
+        $counts[$table] =
+            \Illuminate\Support\Facades\DB::table($table)
+                ->count();
+    }
+
+    workflowActionLogin($this, $admin);
+
+    $this->withHeaders(
+        workflowActionHeaders()
+    );
+
+    $action =
+        "/api/contratos/{$contrato->id}/workflow/items/{$item->id}/acao";
+
+    $direct =
+        "/api/motoristas/{$motorista->id}/conta";
+
+    $payload = [
+        'password' => 'SenhaNova123',
+        'password_confirmation' => 'SenhaNova123',
+    ];
+
+    $this->postJson(
+        $viaChecklist ? $action : $direct,
+        $payload
+    )
+        ->assertForbidden()
+        ->assertJsonPath(
+            'code',
+            'SAAS_PLAN_LIMIT_REACHED'
+        )
+        ->assertJsonPath('used', 1)
+        ->assertJsonPath('limit', 1);
+
+    expect($motorista->fresh()->user_id)
+        ->toBeNull();
+
+    expect($item->fresh()->status)
+        ->toBe('pendente');
+
+    expect($run->fresh()->status)
+        ->toBe($before);
+
+    foreach ($counts as $table => $count) {
+        $this->assertDatabaseCount(
+            $table,
+            $count
+        );
+    }
+
+    // After an increase of capacity, the same step
+    // must create exactly one access account.
+    $plan->update([
+        'limits' => ['utilizadores' => 2],
+    ]);
+
+    $this->postJson($action, $payload)
+        ->assertOk()
+        ->assertJsonPath(
+            'data.item_status',
+            'concluido'
+        );
+
+    $id = $motorista->fresh()->user_id;
+
+    expect($id)->not->toBeNull();
+
+    expect($run->fresh()->status)
+        ->toBe('concluido');
+
+    // Existing accounts must remain usable after downgrade.
+    $plan->update([
+        'limits' => ['utilizadores' => 1],
+    ]);
+
+    $this->postJson($action, $payload)
+        ->assertOk()
+        ->assertJsonPath(
+            'data.user_id',
+            $id
+        )
+        ->assertJsonPath(
+            'data.item_status',
+            'concluido'
+        );
+
+    expect($motorista->fresh()->user_id)
+        ->toBe($id);
+
+    foreach ($counts as $table => $count) {
+        $this->assertDatabaseCount(
+            $table,
+            $count + 1
+        );
+    }
+
+})->with([
+    'via checklist' => [true],
+    'via cadastro normal' => [false],
+]);

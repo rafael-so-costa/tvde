@@ -89,6 +89,24 @@ class SaasSubscriptionService
                     );
                 }
 
+                // Keep subscription-first lock order used by billing.
+                // Reload both records instead of saving stale models.
+                $tenant = Tenant::query()
+                    ->lockForUpdate()
+                    ->findOrFail($tenant->id);
+
+                $plan = SaasPlan::query()
+                    ->sharedLock()
+                    ->findOrFail($plan->id);
+
+                if (!$plan->ativo) {
+                    throw ValidationException::withMessages([
+                        'plan_id' => 'O plano selecionado está inativo.',
+                    ]);
+                }
+
+                // Administrative downgrades preserve existing records.
+                // The quota guard blocks subsequent capacity increases.
                 $tenant->saas_plan_id = $plan->id;
                 $tenant->save();
 

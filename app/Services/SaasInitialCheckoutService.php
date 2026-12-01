@@ -41,6 +41,51 @@ class SaasInitialCheckoutService
             ->all();
     }
 
+    public function assertPlanCapacity(
+        Tenant $tenant,
+        SaasPlan $plan,
+        bool $currentRead = false
+    ): void {
+        // Evaluate the destination plan without mutating the tenant.
+        $preview = clone $tenant;
+        $preview->saas_plan_id = $plan->id;
+        $preview->setRelation('saasPlan', $plan);
+
+        $entitlements = app(SaasEntitlementService::class);
+
+        foreach ([
+            'empresas',
+            'veiculos',
+            'motoristas',
+            'utilizadores',
+        ] as $resource) {
+            $limit = $entitlements->limit(
+                $preview,
+                $resource
+            );
+
+            if (
+                $resource === 'empresas' &&
+                !$entitlements->multiCompanyEnabled($preview)
+            ) {
+                $limit = min($limit ?? 1, 1);
+            }
+
+            $used = $entitlements->usage(
+                $preview,
+                $resource,
+                $currentRead
+            );
+
+            if ($limit !== null && $used > $limit) {
+                throw ValidationException::withMessages([
+                    'plan_code' =>
+                        "O plano selecionado não comporta os recursos existentes ({$resource}: {$used}/{$limit}).",
+                ]);
+            }
+        }
+    }
+
     public function prepare(
         string $tenantId,
         string $planCode,
@@ -182,9 +227,14 @@ class SaasInitialCheckoutService
                 return $existing;
             }
 
+            $tenant = Tenant::query()
+                ->lockForUpdate()
+                ->findOrFail($tenantId);
+
             $plan = SaasPlan::query()
                 ->where('codigo', $planCode)
                 ->where('ativo', true)
+                ->sharedLock()
                 ->first();
 
             if (! $plan) {
@@ -224,6 +274,10 @@ class SaasInitialCheckoutService
                 ]);
             }
 
+            // New purchases must fit the effective destination capacity.
+            // Existing prepared charges retain their original conditions.
+            $this->assertPlanCapacity($tenant, $plan, true);
+
             $start = now();
 
             $end = $billingCycle ===
@@ -242,9 +296,6 @@ class SaasInitialCheckoutService
             $subscription->current_period_starts_at = null;
             $subscription->current_period_ends_at = null;
             $subscription->save();
-
-            $tenant = Tenant::query()
-                ->findOrFail($tenantId);
 
             $tenant->saas_plan_id = $plan->id;
             $tenant->save();

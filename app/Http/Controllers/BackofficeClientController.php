@@ -572,104 +572,107 @@ class BackofficeClientController extends Controller
         UpdateBackofficeClientMultiCompanyRequest $request,
         string $id
     ): JsonResponse {
-        $tenant = Tenant::query()
-            ->with(
-                'saasPlan'
-            )
-            ->findOrFail(
-                $id
-            );
+        return \Illuminate\Support\Facades\DB::transaction(function () use ($request, $id): JsonResponse {
+            $tenant = Tenant::query()
+                ->with(
+                    'saasPlan'
+                )
+                ->lockForUpdate()
+                ->findOrFail(
+                    $id
+                );
 
-        $settings =
-            $tenant->settings
-            ?? [];
+            $settings =
+                $tenant->settings
+                ?? [];
 
-        $enabled =
-            $request->validated(
-                'enabled'
-            );
+            $enabled =
+                $request->validated(
+                    'enabled'
+                );
 
-        if ($enabled === null) {
-            data_forget(
-                $settings,
-                'saas_overrides.features.multi_company'
-            );
-
-            if (
-                empty(data_get(
-                    $settings,
-                    'saas_overrides.features',
-                    []
-                ))
-            ) {
+            if ($enabled === null) {
                 data_forget(
                     $settings,
-                    'saas_overrides.features'
+                    'saas_overrides.features.multi_company'
+                );
+
+                if (
+                    empty(data_get(
+                        $settings,
+                        'saas_overrides.features',
+                        []
+                    ))
+                ) {
+                    data_forget(
+                        $settings,
+                        'saas_overrides.features'
+                    );
+                }
+
+                if (
+                    empty(data_get(
+                        $settings,
+                        'saas_overrides',
+                        []
+                    ))
+                ) {
+                    data_forget(
+                        $settings,
+                        'saas_overrides'
+                    );
+                }
+            } else {
+                data_set(
+                    $settings,
+                    'saas_overrides.features.multi_company',
+                    $enabled
                 );
             }
 
-            if (
-                empty(data_get(
-                    $settings,
-                    'saas_overrides',
-                    []
-                ))
-            ) {
-                data_forget(
-                    $settings,
-                    'saas_overrides'
-                );
-            }
-        } else {
-            data_set(
-                $settings,
-                'saas_overrides.features.multi_company',
-                $enabled
-            );
-        }
+            $tenant->settings =
+                $settings;
 
-        $tenant->settings =
-            $settings;
+            $tenant->save();
 
-        $tenant->save();
-
-        $tenant->refresh()
-            ->load(
-                'saasPlan'
-            );
-
-        $effective =
-            $this
-                ->entitlements
-                ->multiCompanyEnabled(
-                    $tenant
+            $tenant->refresh()
+                ->load(
+                    'saasPlan'
                 );
 
-        $override =
-            $this
-                ->entitlements
-                ->featureOverride(
-                    $tenant,
-                    'multi_company'
-                );
+            $effective =
+                $this
+                    ->entitlements
+                    ->multiCompanyEnabled(
+                        $tenant
+                    );
 
-        return response()->json([
-            'message' => $override === null
-                ? 'Multiempresa voltou a utilizar a configuração do plano.'
-                : (
-                    $override
-                    ? 'Override de multiempresa ativado.'
-                    : 'Override de multiempresa desativado.'
-                ),
+            $override =
+                $this
+                    ->entitlements
+                    ->featureOverride(
+                        $tenant,
+                        'multi_company'
+                    );
 
-            'data' => [
-                'id' => $tenant->id,
+            return response()->json([
+                'message' => $override === null
+                    ? 'Multiempresa voltou a utilizar a configuração do plano.'
+                    : (
+                        $override
+                        ? 'Override de multiempresa ativado.'
+                        : 'Override de multiempresa desativado.'
+                    ),
 
-                'multi_company_enabled' => $effective,
+                'data' => [
+                    'id' => $tenant->id,
 
-                'multi_company_override' => $override,
-            ],
-        ]);
+                    'multi_company_enabled' => $effective,
+
+                    'multi_company_override' => $override,
+                ],
+            ]);
+        });
     }
 
     private function planImpact(

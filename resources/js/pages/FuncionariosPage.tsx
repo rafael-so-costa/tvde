@@ -1,4 +1,6 @@
 import axios from "axios";
+import SaasQuotaNotice from "../components/SaasQuotaNotice";
+import { useSaasQuota, isSaasQuotaError } from "../lib/useSaasQuota";
 
 import {
     useMemo,
@@ -74,6 +76,15 @@ export default function FuncionariosPage(){
     const queryClient=
         useQueryClient();
 
+    const quotaQuery = useSaasQuota(
+        "utilizadores",
+        canManageEmployeePermissions === true
+    );
+
+    const quotaForbidden =
+        axios.isAxiosError(quotaQuery.error) &&
+        quotaQuery.error.response?.status === 403;
+
     const [search,setSearch]=
         useState("");
 
@@ -111,13 +122,17 @@ export default function FuncionariosPage(){
     });
 
     async function invalidate(){
-        await queryClient
-            .invalidateQueries({
-                queryKey:[
+        await Promise.all([
+            queryClient.invalidateQueries({
+                queryKey: [
                     "funcionarios",
                     tenant?.id,
                 ],
-            });
+            }),
+            canManageEmployeePermissions && !quotaForbidden
+                ? quotaQuery.refreshQuota()
+                : Promise.resolve(),
+        ]);
     }
 
     const createMutation=
@@ -146,6 +161,43 @@ export default function FuncionariosPage(){
             onSuccess:
                 invalidate,
         });
+
+    const [accessError, setAccessError] = useState("");
+    const [accessBusy, setAccessBusy] = useState(false);
+
+    async function handleAccessError(error: unknown) {
+        if (isSaasQuotaError(error, "utilizadores")) {
+            setAccessError(
+                "O plano atingiu o limite de utilizadores. Liberte uma vaga ou contacte o administrador."
+            );
+
+            await quotaQuery.refreshQuota();
+            return;
+        }
+
+        setAccessError(
+            axios.isAxiosError(error)
+                ? error.response?.data?.message ??
+                    "Não foi possível concluir a operação de acesso."
+                : "Não foi possível concluir a operação de acesso."
+        );
+    }
+
+    async function executeAccessAction(
+        action: () => Promise<unknown>
+    ) {
+        setAccessError("");
+        setAccessBusy(true);
+
+        try {
+            await action();
+            await invalidate();
+        } catch (error) {
+            await handleAccessError(error);
+        } finally {
+            setAccessBusy(false);
+        }
+    }
 
     const accessMutation=
         useMutation({
@@ -187,6 +239,12 @@ export default function FuncionariosPage(){
                     throw error;
                 }
             },
+
+            onMutate: () => {
+                setAccessError("");
+            },
+
+            onError: handleAccessError,
 
             onSuccess:
                 invalidate,
@@ -318,6 +376,26 @@ export default function FuncionariosPage(){
                 )}
             </div>
 
+            {accessError && (
+                <div
+                    role="alert"
+                    className="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+                >
+                    {accessError}
+                </div>
+            )}
+
+            {canManageEmployeePermissions && !quotaForbidden && (
+                <SaasQuotaNotice
+                    quota={quotaQuery.quota}
+                    loading={quotaQuery.isPending || quotaQuery.isFetching}
+                    failed={quotaQuery.isError}
+                    onRetry={() => {
+                        void invalidate();
+                    }}
+                />
+            )}
+
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
                 <div className="flex flex-col gap-3 border-b border-slate-200 p-5 sm:flex-row sm:items-center sm:justify-between">
                     <div className="relative w-full max-w-sm">
@@ -337,9 +415,9 @@ export default function FuncionariosPage(){
 
                     <button
                         type="button"
-                        onClick={()=>
-                            query.refetch()
-                        }
+                        onClick={() => {
+                            void invalidate();
+                        }}
                         className="flex h-11 items-center gap-2 rounded-xl border border-slate-200 px-4 text-sm font-medium"
                     >
                         <RefreshCw className={[
@@ -487,6 +565,7 @@ export default function FuncionariosPage(){
                                                         <button
                                                             type="button"
                                                             title="Dar acesso"
+                                                            disabled={accessBusy || accessMutation.isPending}
                                                             onClick={()=>
                                                                 accessMutation
                                                                     .mutate(
@@ -506,11 +585,11 @@ export default function FuncionariosPage(){
                                                         <button
                                                             type="button"
                                                             title="Reenviar convite"
-                                                            onClick={async()=>{
-                                                                await resendFuncionarioInvite(
-                                                                    funcionario.id
+                                                            disabled={accessBusy || accessMutation.isPending}
+                                                            onClick={() => {
+                                                                void executeAccessAction(() =>
+                                                                    resendFuncionarioInvite(funcionario.id)
                                                                 );
-                                                                await invalidate();
                                                             }}
                                                             className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-blue-600"
                                                         >
@@ -532,15 +611,14 @@ export default function FuncionariosPage(){
                                                                     ? "Suspender acesso"
                                                                     : "Reativar acesso"
                                                             }
-                                                            onClick={async()=>{
-                                                                await updateFuncionarioAccess(
-                                                                    funcionario.id,
-                                                                    funcionario
-                                                                        .access
-                                                                        .tenant_status!==
-                                                                    "ativo"
+                                                            disabled={accessBusy || accessMutation.isPending}
+                                                            onClick={() => {
+                                                                void executeAccessAction(() =>
+                                                                    updateFuncionarioAccess(
+                                                                        funcionario.id,
+                                                                        funcionario.access.tenant_status !== "ativo"
+                                                                    )
                                                                 );
-                                                                await invalidate();
                                                             }}
                                                             className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-amber-600"
                                                         >

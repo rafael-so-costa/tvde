@@ -20,6 +20,7 @@ import {
 } from "react-router-dom";
 
 import api from "../lib/api";
+import { isSaasQuotaError } from "../lib/useSaasQuota";
 
 export default function FuncionarioInvitePage(){
     const {token}=useParams();
@@ -200,7 +201,9 @@ export default function FuncionarioInvitePage(){
 
                 {mutation.isError && (
                     <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-                        Não foi possível ativar a conta. Confirme os dados ou solicite um novo convite.
+                        {isSaasQuotaError(mutation.error, "utilizadores")
+                            ? "A organização atingiu o limite de utilizadores do plano. Contacte o administrador e tente novamente quando existir uma vaga."
+                            : "Não foi possível ativar a conta. Confirme os dados ou solicite um novo convite."}
                     </div>
                 )}
 

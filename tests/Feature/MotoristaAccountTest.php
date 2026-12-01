@@ -592,3 +592,155 @@ test('não é possível alterar senha de motorista sem conta vinculada', functio
         ->assertUnprocessable()
         ->assertJsonValidationErrors('conta');
 });
+
+
+test('S6 quota controla conta de motorista', function (
+    ?int $limit,
+    ?int $override,
+    bool $allowed
+) {
+    $tenant = contaMotoristaTenant(
+        'Tenant S6 Quota',
+        's6-quota-motoristas'
+    );
+
+    $plan = \App\Models\SaasPlan::create([
+        'codigo' => 's6-motoristas',
+        'nome' => 'Plano S6',
+        'ativo' => true,
+        'limits' => ['utilizadores' => $limit],
+    ]);
+
+    $tenant->saas_plan_id = $plan->id;
+
+    if ($override !== null) {
+        $tenant->settings = [
+            'saas_overrides' => [
+                'limits' => ['utilizadores' => $override],
+            ],
+        ];
+    }
+
+    $tenant->save();
+
+    contaMotoristaRole();
+
+    $admin = contaMotoristaAdmin(
+        $tenant,
+        's6-admin-motoristas@example.test'
+    );
+
+    $inactive = User::factory()->create();
+
+    TenantUser::create([
+        'tenant_id' => $tenant->id,
+        'user_id' => $inactive->id,
+        'status' => 'inativo',
+        'principal' => true,
+    ]);
+
+    $other = contaMotoristaTenant(
+        'Outro Tenant S6',
+        'outro-s6-motoristas'
+    );
+
+    $foreign = User::factory()->create();
+
+    TenantUser::create([
+        'tenant_id' => $other->id,
+        'user_id' => $foreign->id,
+        'status' => 'ativo',
+        'principal' => true,
+    ]);
+
+    $record = contaMotoristaCriar($tenant);
+
+    $service = app(
+        \App\Services\SaasEntitlementService::class
+    );
+
+    expect($service->usage($tenant, 'utilizadores'))
+        ->toBe(1);
+
+    contaMotoristaLogin($this, $admin);
+
+    $payload = [
+        'password' => 'SenhaNova123',
+        'password_confirmation' => 'SenhaNova123',
+    ];
+
+    $response = $this
+        ->withHeaders(contaMotoristaHeaders())
+        ->postJson(
+            "/api/motoristas/{$record->id}/conta",
+            $payload
+        );
+
+    if (!$allowed) {
+        $response->assertForbidden()
+            ->assertJsonPath('code', 'SAAS_PLAN_LIMIT_REACHED')
+            ->assertJsonPath('resource', 'utilizadores')
+            ->assertJsonPath('used', 1)
+            ->assertJsonPath('limit', $override ?? $limit);
+
+        expect($record->fresh()->user_id)->toBeNull();
+
+        $this->assertDatabaseMissing('users', [
+            'email' => $record->email,
+        ]);
+
+        $this->assertDatabaseMissing('profiles', [
+            'nif' => $record->nif,
+        ]);
+
+        expect($service->usage($tenant, 'utilizadores'))
+            ->toBe(1);
+
+        return;
+    }
+
+    $response->assertCreated();
+
+    $userId = $response->json('data.user_id');
+
+    expect($record->fresh()->user_id)->toBe($userId);
+
+    $this->assertDatabaseHas('tenant_users', [
+        'tenant_id' => $tenant->id,
+        'user_id' => $userId,
+        'status' => 'ativo',
+    ]);
+
+    expect($service->usage($tenant, 'utilizadores'))
+        ->toBe(2);
+
+    if (($override ?? $limit) === 2) {
+        $second = contaMotoristaCriar($tenant, [
+            'nif' => null,
+            'email' => 's6-segunda-motoristas@example.test',
+        ]);
+
+        $this->postJson(
+            "/api/motoristas/{$second->id}/conta",
+            $payload
+        )->assertForbidden()
+            ->assertJsonPath('code', 'SAAS_PLAN_LIMIT_REACHED')
+            ->assertJsonPath('used', 2);
+
+        expect($second->fresh()->user_id)->toBeNull();
+
+        $this->assertDatabaseMissing('users', [
+            'email' => $second->email,
+        ]);
+
+        expect($service->usage($tenant, 'utilizadores'))
+            ->toBe(2);
+    }
+})->with([
+    'quota atingida' => [1, null, false],
+    'quota zero' => [0, null, false],
+    'ultima vaga disponivel' => [2, null, true],
+    'quota ilimitada' => [null, null, true],
+    'override aumenta quota' => [1, 2, true],
+    'override bloqueia quota' => [10, 0, false],
+]);

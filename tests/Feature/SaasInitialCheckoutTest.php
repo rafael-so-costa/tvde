@@ -1200,3 +1200,243 @@ test('r34a falha apos gravar ativacao inicial reverte toda a operacao', function
 
     \Illuminate\Support\Facades\Http::assertNothingSent();
 });
+
+
+test('S6 checkout valida capacidade efetiva do plano selecionado', function (
+    ?int $companies,
+    ?int $users,
+    array $overrides,
+    bool $multiCompany,
+    ?string $extraResource,
+    bool $allowed
+) {
+    [$tenant, $coupon] = r33aCheckoutFixture($this);
+
+    if ($overrides !== []) {
+        $settings = $tenant->settings ?? [];
+
+        data_set(
+            $settings,
+            'saas_overrides.limits',
+            $overrides
+        );
+
+        $tenant->settings = $settings;
+        $tenant->save();
+    }
+
+    if ($extraResource === 'empresas') {
+        $tenant->empresas()->create([
+            'nome_empresa' => 'Empresa adicional S6',
+            'nif' => '500000018',
+        ]);
+    }
+
+    if ($extraResource === 'motoristas') {
+        $tenant->motoristas()->create([
+            'nome_completo' => 'Motorista adicional S6',
+        ]);
+    }
+
+    if ($extraResource === 'veiculos') {
+        $tenant->veiculos()->create([
+            'matricula' => 'AA-00-AA',
+            'marca' => 'Tesla',
+            'modelo' => 'Model 3',
+        ]);
+    }
+
+    $plan = SaasPlan::create([
+        'codigo' => 's6-capacidade',
+        'nome' => 'Plano capacidade S6',
+        'ativo' => true,
+        'ordem' => 80,
+        'price_monthly' => '19.90',
+        'price_yearly' => '199.90',
+        'limits' => [
+            'empresas' => $companies,
+            'utilizadores' => $users,
+            'veiculos' => 0,
+            'motoristas' => 0,
+        ],
+        'features' => [
+            'multi_company' => $multiCompany,
+        ],
+    ]);
+
+    $subscription = $tenant
+        ->saasSubscription()
+        ->firstOrFail();
+
+    $beforeTenant = $tenant->fresh()->getAttributes();
+    $beforeSubscription = $subscription->getAttributes();
+
+    $counts = [
+        'empresas' => $tenant->empresas()->count(),
+        'veiculos' => $tenant->veiculos()->count(),
+        'motoristas' => $tenant->motoristas()->count(),
+        'utilizadores' => $tenant->tenantUsers()->count(),
+    ];
+
+    $payload = [
+        'plan_code' => $plan->codigo,
+        'billing_cycle' => 'monthly',
+    ];
+
+    $couponPayload = array_merge($payload, [
+        'coupon_code' => $coupon->code,
+    ]);
+
+    $this->withHeaders(
+        saasInitialCheckoutHeaders()
+    );
+
+    $quote = $this->postJson(
+        '/api/saas/checkout/cupao/cotacao',
+        $couponPayload
+    );
+
+    if (!$allowed) {
+        $quote->assertUnprocessable()
+            ->assertJsonValidationErrors('plan_code');
+
+        $this->postJson(
+            '/api/saas/checkout',
+            $payload
+        )->assertUnprocessable()
+            ->assertJsonValidationErrors('plan_code');
+
+        $this->postJson(
+            '/api/saas/checkout',
+            $couponPayload
+        )->assertUnprocessable()
+            ->assertJsonValidationErrors('plan_code');
+
+        expect(BillingCharge::count())->toBe(0);
+        expect(\App\Models\BillingPayment::count())->toBe(0);
+        expect(\App\Models\SaasCouponRedemption::count())->toBe(0);
+
+        expect($tenant->fresh()->getAttributes())
+            ->toBe($beforeTenant);
+
+        expect($subscription->fresh()->getAttributes())
+            ->toBe($beforeSubscription);
+
+        expect($subscription->fresh()->status)
+            ->toBe(SaasSubscription::STATUS_PENDING_PAYMENT);
+    } else {
+        $quote->assertOk()
+            ->assertJsonPath('data.total', '0.00');
+
+        expect(BillingCharge::count())->toBe(0);
+        expect(\App\Models\SaasCouponRedemption::count())->toBe(0);
+
+        $this->postJson(
+            '/api/saas/checkout',
+            $payload
+        )->assertCreated()
+            ->assertJsonPath('data.status', 'pending')
+            ->assertJsonPath('data.total', '19.90');
+
+        expect($tenant->fresh()->saas_plan_id)
+            ->toBe($plan->id);
+
+        expect($subscription->fresh()->saas_plan_id)
+            ->toBe($plan->id);
+
+        expect($subscription->fresh()->status)
+            ->toBe(SaasSubscription::STATUS_PENDING_PAYMENT);
+
+        expect(BillingCharge::count())->toBe(1);
+        expect(\App\Models\BillingPayment::count())->toBe(0);
+    }
+
+    expect($tenant->empresas()->count())
+        ->toBe($counts['empresas']);
+
+    expect($tenant->veiculos()->count())
+        ->toBe($counts['veiculos']);
+
+    expect($tenant->motoristas()->count())
+        ->toBe($counts['motoristas']);
+
+    expect($tenant->tenantUsers()->count())
+        ->toBe($counts['utilizadores']);
+
+    \Illuminate\Support\Facades\Http::assertNothingSent();
+
+})->with([
+    'empresas insuficientes' => [
+        0, 10, [], true, null, false,
+    ],
+    'utilizadores insuficientes' => [
+        1, 0, [], true, null, false,
+    ],
+    'ambos insuficientes' => [
+        0, 0, [], true, null, false,
+    ],
+    'capacidade exatamente suficiente' => [
+        1, 1, [], false, null, true,
+    ],
+    'capacidade ilimitada' => [
+        null, null, [], true, null, true,
+    ],
+    'override aumenta capacidade' => [
+        0, 0,
+        ['empresas' => 1, 'utilizadores' => 1],
+        false, null, true,
+    ],
+    'override reduz capacidade' => [
+        10, 10,
+        ['utilizadores' => 0],
+        true, null, false,
+    ],
+    'multiempresa desativada' => [
+        null, 10, [], false, 'empresas', false,
+    ],
+    'motorista existente sem capacidade' => [
+        1, 1, [], true, 'motoristas', false,
+    ],
+    'veiculo existente sem capacidade' => [
+        1, 1, [], true, 'veiculos', false,
+    ],
+]);
+
+test('S6 cobranca ja preparada permanece idempotente apos reducao do limite', function () {
+    saasInitialCheckoutPrice();
+
+    $tenant = saasInitialCheckoutRegister($this);
+
+    $payload = [
+        'plan_code' => 'starter',
+        'billing_cycle' => 'monthly',
+    ];
+
+    $first = $this->withHeaders(
+        saasInitialCheckoutHeaders()
+    )->postJson(
+        '/api/saas/checkout',
+        $payload
+    )->assertCreated()->json('data.id');
+
+    $plan = $tenant->saasPlan()->firstOrFail();
+
+    $limits = $plan->limits ?? [];
+    $limits['utilizadores'] = 0;
+
+    $plan->limits = $limits;
+    $plan->save();
+
+    $this->postJson(
+        '/api/saas/checkout',
+        $payload
+    )->assertCreated()
+        ->assertJsonPath('data.id', $first)
+        ->assertJsonPath('data.total', '19.90');
+
+    expect(BillingCharge::count())->toBe(1);
+
+    expect(
+        $tenant->saasSubscription()->firstOrFail()->status
+    )->toBe(SaasSubscription::STATUS_PENDING_PAYMENT);
+});

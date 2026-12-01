@@ -7,11 +7,12 @@ use App\Models\Funcionario;
 use App\Models\FuncionarioInvitation;
 use App\Models\Profile;
 use App\Models\Role;
+use App\Models\Tenant;
 use App\Models\TenantUser;
 use App\Models\User;
 use App\Models\UserRole;
 use Illuminate\Support\Facades\Crypt;
-use Illuminate\Support\Facades\DB;
+
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -22,8 +23,9 @@ class FuncionarioAccessService
         User $actor,
         bool $confirmExisting=false
     ): array {
-        return DB::transaction(
-            function() use(
+        return app(SaasQuotaGuard::class)->withinTenant(
+            $funcionario->tenant_id,
+            function(Tenant $tenant) use(
                 $funcionario,
                 $actor,
                 $confirmExisting
@@ -95,6 +97,12 @@ class FuncionarioAccessService
                         ]);
                     }
 
+                    app(SaasQuotaGuard::class)->assertAvailable(
+                        $tenant,
+                        'utilizadores',
+                        $existing->id
+                    );
+
                     $this->attachExisting(
                         $funcionario,
                         $existing
@@ -107,6 +115,11 @@ class FuncionarioAccessService
                         'user'=>$existing,
                     ];
                 }
+
+                app(SaasQuotaGuard::class)->assertAvailable(
+                    $tenant,
+                    'utilizadores'
+                );
 
                 $invitation=
                     $this->createInvitation(
@@ -127,8 +140,9 @@ class FuncionarioAccessService
         Funcionario $funcionario,
         User $actor
     ): FuncionarioInvitation {
-        return DB::transaction(
-            function() use(
+        return app(SaasQuotaGuard::class)->withinTenant(
+            $funcionario->tenant_id,
+            function(Tenant $tenant) use(
                 $funcionario,
                 $actor
             ){
@@ -175,6 +189,11 @@ class FuncionarioAccessService
                     ]);
                 }
 
+                app(SaasQuotaGuard::class)->assertAvailable(
+                    $tenant,
+                    'utilizadores'
+                );
+
                 return $this
                     ->createInvitation(
                         $funcionario,
@@ -188,56 +207,58 @@ class FuncionarioAccessService
         Funcionario $funcionario,
         bool $active
     ): void {
-        if(!$funcionario->user_id){
-            throw ValidationException::withMessages([
-                'acesso'=>
-                    'Este funcionário não possui conta associada.',
-            ]);
-        }
+        app(SaasQuotaGuard::class)->withinTenant(
+            $funcionario->tenant_id,
+            function (Tenant $tenant) use ($funcionario, $active): void {
+                $funcionario = Funcionario::query()
+                    ->whereKey($funcionario->id)
+                    ->where('tenant_id', $tenant->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
 
-        if(
-            $active &&
-            $funcionario->estado!==
-            'ativo'
-        ){
-            throw ValidationException::withMessages([
-                'acesso'=>
-                    'O vínculo laboral precisa estar ativo antes de reativar o acesso.',
-            ]);
-        }
+                if (!$funcionario->user_id) {
+                    throw ValidationException::withMessages([
+                        'acesso' =>
+                            'Este funcionário não possui conta associada.',
+                    ]);
+                }
 
-        $user=User::query()
-            ->findOrFail(
-                $funcionario->user_id
-            );
+                if ($active && $funcionario->estado !== 'ativo') {
+                    throw ValidationException::withMessages([
+                        'acesso' =>
+                            'O vínculo laboral precisa estar ativo antes de reativar o acesso.',
+                    ]);
+                }
 
-        if(
-            $active &&
-            !$user->ativo
-        ){
-            throw ValidationException::withMessages([
-                'acesso'=>
-                    'A conta global está bloqueada e não pode ser reativada por esta organização.',
-            ]);
-        }
+                $user = User::query()->findOrFail(
+                    $funcionario->user_id
+                );
 
-        $membership=
-            TenantUser::query()
-                ->where(
-                    'tenant_id',
-                    $funcionario->tenant_id
-                )
-                ->where(
-                    'user_id',
-                    $user->id
-                )
-                ->firstOrFail();
+                if ($active && !$user->ativo) {
+                    throw ValidationException::withMessages([
+                        'acesso' =>
+                            'A conta global está bloqueada e não pode ser reativada por esta organização.',
+                    ]);
+                }
 
-        $membership->update([
-            'status'=>$active
-                ? 'ativo'
-                : 'inativo',
-        ]);
+                $membership = TenantUser::query()
+                    ->where('tenant_id', $tenant->id)
+                    ->where('user_id', $user->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                if ($active && $membership->status !== 'ativo') {
+                    app(SaasQuotaGuard::class)->assertAvailable(
+                        $tenant,
+                        'utilizadores'
+                    );
+                }
+
+                $membership->update([
+                    'status' => $active ? 'ativo' : 'inativo',
+                ]);
+            }
+        );
     }
 
     public function invitationByToken(
@@ -269,40 +290,29 @@ class FuncionarioAccessService
         string $token,
         string $password
     ): User {
-        return DB::transaction(
-            function() use(
-                $token,
-                $password
-            ){
-                $invitation=
-                    FuncionarioInvitation::query()
-                        ->where(
-                            'token_hash',
-                            hash(
-                                'sha256',
-                                $token
-                            )
-                        )
-                        ->lockForUpdate()
-                        ->firstOrFail();
+        $hint = FuncionarioInvitation::query()
+            ->where('token_hash', hash('sha256', $token))
+            ->firstOrFail();
 
-                $this->assertInvitationValid(
-                    $invitation
-                );
+        return app(SaasQuotaGuard::class)->withinTenant(
+            $hint->tenant_id,
+            function (Tenant $tenant) use ($hint, $token, $password) {
+                // Consistent lock order: tenant, employee, invitation.
+                $funcionario = Funcionario::query()
+                    ->whereKey($hint->funcionario_id)
+                    ->where('tenant_id', $tenant->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
 
-                $funcionario=
-                    Funcionario::query()
-                        ->whereKey(
-                            $invitation
-                                ->funcionario_id
-                        )
-                        ->where(
-                            'tenant_id',
-                            $invitation
-                                ->tenant_id
-                        )
-                        ->lockForUpdate()
-                        ->firstOrFail();
+                $invitation = FuncionarioInvitation::query()
+                    ->whereKey($hint->id)
+                    ->where('tenant_id', $tenant->id)
+                    ->where('funcionario_id', $funcionario->id)
+                    ->where('token_hash', hash('sha256', $token))
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                $this->assertInvitationValid($invitation);
 
                 if(
                     $funcionario->estado!==
@@ -355,6 +365,11 @@ class FuncionarioAccessService
                             'Já existe uma conta com este e-mail. O administrador deve associá-la explicitamente ao funcionário.',
                     ]);
                 }
+
+                app(SaasQuotaGuard::class)->assertAvailable(
+                    $tenant,
+                    'utilizadores'
+                );
 
                 $role=$this
                     ->employeeRole();

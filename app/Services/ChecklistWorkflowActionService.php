@@ -8,7 +8,7 @@ use App\Models\Contrato;
 use App\Models\Motorista;
 use App\Models\TenantUser;
 use App\Models\User;
-use Illuminate\Support\Facades\DB;
+
 use Illuminate\Validation\ValidationException;
 
 class ChecklistWorkflowActionService
@@ -45,13 +45,16 @@ class ChecklistWorkflowActionService
         User $actor,
         array $data=[]
     ): array {
-        return DB::transaction(function() use(
+        // Always acquire the tenant lock before driver locks.
+        return app(SaasQuotaGuard::class)->withinTenant(
             $tenantId,
-            $contratoId,
-            $itemId,
-            $actor,
-            $data
-        ){
+            function() use(
+                $tenantId,
+                $contratoId,
+                $itemId,
+                $actor,
+                $data
+            ){
             [$contrato,$item]=$this->resolve(
                 $tenantId,
                 $contratoId,

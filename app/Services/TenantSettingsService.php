@@ -28,6 +28,11 @@ class TenantSettingsService
         array $data
     ): array {
         DB::transaction(function() use($tenant,$data){
+            // Preserve commercial overrides changed by another request.
+            $tenant = Tenant::query()
+                ->lockForUpdate()
+                ->findOrFail($tenant->id);
+
             foreach([
                 'nome',
                 'email',

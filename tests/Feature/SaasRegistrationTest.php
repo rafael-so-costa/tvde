@@ -489,3 +489,134 @@ test('5c2y normaliza dados para formatos canonicos', function () {
     expect($tenant->telefone)->toBe('+351213456789');
     expect($empresa->telemovel)->toBe('+351213456789');
 });
+
+
+test('S6 registo inicial respeita capacidade minima do starter', function (
+    ?int $companies,
+    ?int $users,
+    array $expectedErrors
+) {
+    $plan = SaasPlan::query()
+        ->where('codigo', 'starter')
+        ->firstOrFail();
+
+    $plan->update([
+        'limits' => [
+            'empresas' => $companies,
+            'utilizadores' => $users,
+            'veiculos' => 0,
+            'motoristas' => 0,
+        ],
+    ]);
+
+    $tables = [
+        'users',
+        'profiles',
+        'tenants',
+        'empresas',
+        'tenant_users',
+        'user_roles',
+        'saas_subscriptions',
+    ];
+
+    $before = [];
+
+    foreach ($tables as $table) {
+        $before[$table] = \Illuminate\Support\Facades\DB::table($table)
+            ->count();
+    }
+
+    $response = $this->from('/registar')->post(
+        '/registar',
+        saasRegistrationTestPayload()
+    );
+
+    if ($expectedErrors !== []) {
+        $response->assertRedirect('/registar')
+            ->assertSessionHasErrors($expectedErrors);
+
+        $this->assertGuest();
+
+        foreach ($tables as $table) {
+            $this->assertDatabaseCount(
+                $table,
+                $before[$table]
+            );
+        }
+
+        $this->assertDatabaseMissing('users', [
+            'email' => 'gestor@frotateste.pt',
+        ]);
+
+        $this->assertDatabaseMissing('tenants', [
+            'nif' => '500123454',
+        ]);
+
+        return;
+    }
+
+    $response->assertRedirect('/onboarding');
+
+    $tenant = Tenant::query()
+        ->where('nif', '500123454')
+        ->firstOrFail();
+
+    $user = User::query()
+        ->where('email', 'gestor@frotateste.pt')
+        ->firstOrFail();
+
+    $this->assertAuthenticatedAs($user);
+
+    expect($tenant->saas_plan_id)->toBe($plan->id);
+    expect($tenant->empresas()->count())->toBe(1);
+    expect($tenant->motoristas()->count())->toBe(0);
+    expect($tenant->veiculos()->count())->toBe(0);
+
+    expect(
+        $tenant->tenantUsers()
+            ->where('status', 'ativo')
+            ->count()
+    )->toBe(1);
+
+    $subscription = SaasSubscription::query()
+        ->where('tenant_id', $tenant->id)
+        ->firstOrFail();
+
+    expect($subscription->status)
+        ->toBe(SaasSubscription::STATUS_PENDING_PAYMENT);
+
+    expect($subscription->current_period_starts_at)
+        ->toBeNull();
+
+    expect($subscription->current_period_ends_at)
+        ->toBeNull();
+
+    expect($subscription->price_amount)
+        ->toBeNull();
+
+    expect(data_get($subscription->metadata, 'checkout_required'))
+        ->toBeTrue();
+
+    foreach ($tables as $table) {
+        $this->assertDatabaseCount(
+            $table,
+            $before[$table] + 1
+        );
+    }
+})->with([
+    'empresas bloqueadas' => [
+        0, 10, ['company_name'],
+    ],
+    'utilizadores bloqueados' => [
+        1, 0, ['email'],
+    ],
+    'ambos bloqueados' => [
+        0, 0, ['company_name', 'email'],
+    ],
+    'capacidade minima suficiente' => [
+        1, 1, [],
+    ],
+    'capacidade ilimitada' => [
+        null, null, [],
+    ],
+]);

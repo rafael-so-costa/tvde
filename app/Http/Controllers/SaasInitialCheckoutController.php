@@ -85,6 +85,11 @@ class SaasInitialCheckoutController extends Controller
             ]);
         }
 
+        $tenant = \App\Models\Tenant::query()
+            ->findOrFail($tenantId);
+
+        $this->checkout->assertPlanCapacity($tenant, $plan);
+
         return response()->json([
             'data' => $coupons->quoteInitialPlan(
                 $subscription,

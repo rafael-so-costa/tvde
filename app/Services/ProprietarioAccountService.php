@@ -18,7 +18,10 @@ class ProprietarioAccountService
         Proprietario $proprietario,
         string $password
     ): User {
-        return DB::transaction(function () use (
+        return app(SaasQuotaGuard::class)->create(
+            $proprietario->tenant_id,
+            'utilizadores',
+            function () use (
             $proprietario,
             $password
         ) {

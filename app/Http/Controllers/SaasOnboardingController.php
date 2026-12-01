@@ -58,6 +58,7 @@ class SaasOnboardingController extends Controller
             ): void {
                 $tenant =
                     Tenant::query()
+                    ->lockForUpdate()
                     ->findOrFail(
                         $tenantId
                     );

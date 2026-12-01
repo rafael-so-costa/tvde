@@ -18,7 +18,10 @@ class MotoristaAccountService
         Motorista $motorista,
         string $password
     ): User {
-        return DB::transaction(function () use (
+        return app(SaasQuotaGuard::class)->create(
+            $motorista->tenant_id,
+            'utilizadores',
+            function () use (
             $motorista,
             $password
         ) {

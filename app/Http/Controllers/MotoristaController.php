@@ -6,6 +6,8 @@ use App\Http\Requests\StoreMotoristaRequest;
 use App\Http\Requests\UpdateMotoristaRequest;
 use App\Http\Requests\UpdateMotoristaStatusRequest;
 use App\Models\Motorista;
+use App\Models\Tenant;
+use App\Services\SaasQuotaGuard;
 use App\Services\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Response;
@@ -31,18 +33,27 @@ class MotoristaController extends Controller
     }
 
     public function store(
-        StoreMotoristaRequest $request
+        StoreMotoristaRequest $request,
+        SaasQuotaGuard $quota
     ): JsonResponse {
-        $motorista = new Motorista($request->validated());
+        return $quota->create(
+            $this->tenantId(),
+            'motoristas',
+            function (Tenant $tenant) use ($request): JsonResponse {
+                $motorista = new Motorista(
+                    $request->validated()
+                );
 
-        $motorista->tenant_id = $this->tenantId();
-        $motorista->sincronizarCadastro();
-        $motorista->save();
+                $motorista->tenant_id = $tenant->id;
+                $motorista->sincronizarCadastro();
+                $motorista->save();
 
-        return response()->json([
-            'message' => 'Motorista criado com sucesso.',
-            'data' => $motorista,
-        ], 201);
+                return response()->json([
+                    'message' => 'Motorista criado com sucesso.',
+                    'data' => $motorista,
+                ], 201);
+            }
+        );
     }
 
     public function show(string $id): JsonResponse

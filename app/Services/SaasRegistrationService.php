@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Models\UserRole;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use RuntimeException;
 
 class SaasRegistrationService
@@ -36,29 +37,26 @@ class SaasRegistrationService
             );
         }
 
-        $starterPlan = SaasPlan::query()
-            ->where(
-                'codigo',
-                'starter'
-            )
-            ->where(
-                'ativo',
-                true
-            )
-            ->first();
-
-        if (! $starterPlan) {
-            throw new RuntimeException(
-                'O plano starter não está configurado.'
-            );
-        }
-
         return DB::transaction(
             function () use (
                 $data,
-                $adminRole,
-                $starterPlan
+                $adminRole
             ): array {
+                $starterPlan = SaasPlan::query()
+                    ->where('codigo', 'starter')
+                    ->where('ativo', true)
+                    ->sharedLock()
+                    ->first();
+
+                if (! $starterPlan) {
+                    throw new RuntimeException(
+                        'O plano starter não está configurado.'
+                    );
+                }
+
+                // Validate the initial resources before any insert.
+                $this->assertInitialCapacity($starterPlan);
+
                 $user = User::create([
                     'name' => $data['name'],
                     'email' => $data['email'],
@@ -158,6 +156,41 @@ class SaasRegistrationService
                 ];
             }
         );
+    }
+
+    private function assertInitialCapacity(SaasPlan $plan): void
+    {
+        $tenant = new Tenant();
+        $tenant->saas_plan_id = $plan->id;
+        $tenant->setRelation('saasPlan', $plan);
+
+        $entitlements = app(SaasEntitlementService::class);
+
+        $errors = [];
+
+        $companies = $entitlements->limit(
+            $tenant,
+            'empresas'
+        );
+
+        $users = $entitlements->limit(
+            $tenant,
+            'utilizadores'
+        );
+
+        if ($companies !== null && $companies < 1) {
+            $errors['company_name'] =
+                'O plano inicial não permite criar a empresa necessária ao registo. Contacte o suporte.';
+        }
+
+        if ($users !== null && $users < 1) {
+            $errors['email'] =
+                'O plano inicial não permite criar a conta de administrador necessária ao registo. Contacte o suporte.';
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
     }
 
     private function uniqueSlug(

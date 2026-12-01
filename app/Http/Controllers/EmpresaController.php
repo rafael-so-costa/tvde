@@ -7,6 +7,7 @@ use App\Http\Requests\UpdateEmpresaRequest;
 use App\Models\Empresa;
 use App\Models\Tenant;
 use App\Services\SaasEntitlementService;
+use App\Services\SaasQuotaGuard;
 use App\Services\TenantContext;
 use App\Services\EmpresaRgpdSchemaGuard;
 use Illuminate\Http\JsonResponse;
@@ -45,8 +46,9 @@ class EmpresaController extends Controller
             'meta' => [
                 'multi_company_enabled' => $multiCompanyEnabled,
 
-                'can_create' => $multiCompanyEnabled ||
-                    $empresas->isEmpty(),
+                'can_create' => $this->entitlements
+                    ->canCreate($tenant, 'empresas')
+                    && ($multiCompanyEnabled || $empresas->isEmpty()),
 
                 'can_delete' => $multiCompanyEnabled,
                 'rgpd_privacidade_disponivel' => $this->privacySchema->available(),
@@ -55,42 +57,28 @@ class EmpresaController extends Controller
     }
 
     public function store(
-        StoreEmpresaRequest $request
+        StoreEmpresaRequest $request,
+        SaasQuotaGuard $quota
     ): JsonResponse {
-        $tenant = $this->tenant();
+        return $quota->create(
+            $this->tenantId(),
+            'empresas',
+            function (Tenant $tenant) use ($request): JsonResponse {
+                $empresa = new Empresa(
+                    $this->privacySchema->filterPayload(
+                        $request->validated()
+                    )
+                );
 
-        if (
-            ! $this->entitlements
-                ->multiCompanyEnabled(
-                    $tenant
-                ) &&
-            Empresa::query()
-                ->where(
-                    'tenant_id',
-                    $tenant->id
-                )
-                ->exists()
-        ) {
-            abort(
-                403,
-                'O plano atual permite apenas uma empresa.'
-            );
-        }
+                $empresa->tenant_id = $tenant->id;
+                $empresa->save();
 
-        $empresa = new Empresa(
-            $this->privacySchema->filterPayload($request->validated())
+                return response()->json([
+                    'message' => 'Empresa criada com sucesso.',
+                    'data' => $empresa,
+                ], 201);
+            }
         );
-
-        $empresa->tenant_id =
-            $tenant->id;
-
-        $empresa->save();
-
-        return response()->json([
-            'message' => 'Empresa criada com sucesso.',
-
-            'data' => $empresa,
-        ], 201);
     }
 
     public function show(

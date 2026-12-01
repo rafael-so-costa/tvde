@@ -10,6 +10,7 @@ import {
     X,
 } from 'lucide-react';
 import api from '../../lib/api';
+import { useSaasQuota, isSaasQuotaError } from '../../lib/useSaasQuota';
 import type {
     Proprietario,
 } from '../../types/proprietario';
@@ -43,6 +44,15 @@ export default function ProprietarioAccountModal({
         setSubmitting,
     ] = useState(false);
 
+    const quotaQuery = useSaasQuota(
+        'utilizadores',
+        open && Boolean(proprietario) && !proprietario?.user_id
+    );
+
+    const quotaBlocked =
+        quotaQuery.quotaAvailable &&
+        !quotaQuery.canCreate;
+
     useEffect(() => {
         if (open) {
             setPassword('');
@@ -70,6 +80,14 @@ export default function ProprietarioAccountModal({
     ) {
         event.preventDefault();
 
+        if (!hasAccount && quotaBlocked) {
+            setError(
+                'O plano atingiu o limite de utilizadores. Liberte uma vaga ou altere o plano.'
+            );
+
+            return;
+        }
+
         setError('');
         setSubmitting(true);
 
@@ -92,9 +110,22 @@ export default function ProprietarioAccountModal({
                 );
             }
 
+            if (!hasAccount) {
+                await quotaQuery.refreshQuota();
+            }
+
             await onSuccess();
             onClose();
         } catch (exception) {
+            if (isSaasQuotaError(exception, 'utilizadores')) {
+                setError(
+                    'O plano atingiu o limite de utilizadores. Liberte uma vaga ou contacte o administrador.'
+                );
+
+                await quotaQuery.refreshQuota();
+                return;
+            }
+
             if (
                 axios.isAxiosError(
                     exception
@@ -174,6 +205,27 @@ export default function ProprietarioAccountModal({
                             </div>
                         )}
 
+                    {!hasAccount && quotaQuery.quota && (
+                        <div
+                            role="status"
+                            className={`mb-4 rounded-xl border p-3 text-sm ${
+                                quotaBlocked
+                                    ? 'border-red-200 bg-red-50 text-red-700'
+                                    : 'border-slate-200 bg-slate-50 text-slate-700'
+                            }`}
+                        >
+                            <p className="font-semibold">
+                                Utilizadores: {quotaQuery.quota.used} / {quotaQuery.quota.limit ?? '∞'}
+                            </p>
+
+                            <p className="mt-1">
+                                {quotaBlocked
+                                    ? 'Limite atingido. Não é possível criar uma nova conta.'
+                                    : 'A criação desta conta utiliza uma vaga de acesso.'}
+                            </p>
+                        </div>
+                    )}
+
                     {error && (
                         <div className="mb-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
                             {error}
@@ -245,6 +297,7 @@ export default function ProprietarioAccountModal({
                             type="submit"
                             disabled={
                                 submitting ||
+                                (!hasAccount && quotaBlocked) ||
                                 (!hasAccount &&
                                     !proprietario.email)
                             }

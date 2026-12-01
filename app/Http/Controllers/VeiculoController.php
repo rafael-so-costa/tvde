@@ -10,6 +10,8 @@ use App\Models\Motorista;
 use App\Models\Proprietario;
 use App\Models\Veiculo;
 use App\Services\PermissionService;
+use App\Models\Tenant;
+use App\Services\SaasQuotaGuard;
 use App\Services\TenantContext;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -42,19 +44,32 @@ class VeiculoController extends Controller
         return response()->json(['data'=>$veiculo]);
     }
 
-    public function store(StoreVeiculoRequest $request): JsonResponse
-    {
-        $veiculo=new Veiculo($request->validated());
-        $veiculo->tenant_id=$this->tenantId();
-        $veiculo->sincronizarCadastro();
-        $veiculo->save();
+    public function store(
+        StoreVeiculoRequest $request,
+        SaasQuotaGuard $quota
+    ): JsonResponse {
+        return $quota->create(
+            $this->tenantId(),
+            'veiculos',
+            function (Tenant $tenant) use ($request): JsonResponse {
+                $veiculo = new Veiculo(
+                    $request->validated()
+                );
 
-        $veiculo->load('proprietario:id,nome_completo,nome_empresa,tipo,user_id');
+                $veiculo->tenant_id = $tenant->id;
+                $veiculo->sincronizarCadastro();
+                $veiculo->save();
 
-        return response()->json([
-            'message'=>'Veículo criado com sucesso.',
-            'data'=>$veiculo,
-        ],201);
+                $veiculo->load(
+                    'proprietario:id,nome_completo,nome_empresa,tipo,user_id'
+                );
+
+                return response()->json([
+                    'message' => 'Veículo criado com sucesso.',
+                    'data' => $veiculo,
+                ], 201);
+            }
+        );
     }
 
     public function update(UpdateVeiculoRequest $request,string $id): JsonResponse
