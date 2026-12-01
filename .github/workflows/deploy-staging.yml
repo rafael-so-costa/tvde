@@ -8,10 +8,11 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: frotapro-staging
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   incremental:
@@ -29,21 +30,12 @@ jobs:
       - name: Detectar alteracoes
         id: changes
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
-          BEFORE="${{ github.event.before }}"
-          AFTER="${{ github.sha }}"
-
-          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
-            BEFORE="$(git rev-parse "${AFTER}^" 2>/dev/null || true)"
-          fi
-
-          if [ -n "$BEFORE" ]; then
-            git diff --name-status "$BEFORE" "$AFTER" > changed-files.txt
-          else
-            git show --pretty="" --name-status "$AFTER" > changed-files.txt
-          fi
+          bash .github/scripts/deploy-changes.sh
 
           echo "Alteracoes detectadas:"
           cat changed-files.txt || true
@@ -116,6 +108,8 @@ jobs:
 
       - name: Compilar frontend
         if: steps.changes.outputs.frontend == 'true'
+        env:
+          VITE_FINANCEIRO_SEMANAL_ENABLED: "false"
         run: npm run build
 
       - name: Preparar arquivos incrementais
@@ -226,7 +220,13 @@ jobs:
         run: |
           set -euo pipefail
 
+          if [ "$(git ls-remote origin refs/heads/main | awk '{print $1}')" != "$GITHUB_SHA" ]; then
+            echo "::error::Main mudou antes da transferencia."
+            exit 1
+          fi
+
           cat > deploy.lftp <<'EOF'
+          set cmd:fail-exit yes
           set ftp:ssl-force true
           set ftp:ssl-protect-data true
           set ftp:passive-mode true
@@ -323,6 +323,8 @@ jobs:
         run: npm ci
 
       - name: Compilar frontend
+        env:
+          VITE_FINANCEIRO_SEMANAL_ENABLED: "false"
         run: npm run build
 
       - name: Montar pacote completo
@@ -475,6 +477,7 @@ jobs:
           set -euo pipefail
 
           lftp -u "$FTP_USERNAME","$FTP_PASSWORD" "ftp://$FTP_SERVER:21" <<'EOF'
+          set cmd:fail-exit yes
           set ftp:ssl-force true
           set ftp:ssl-protect-data true
           set ftp:passive-mode true

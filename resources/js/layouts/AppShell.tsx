@@ -302,6 +302,13 @@ export default function AppShell() {
     );
 
     const visibleNavigation = navigation.filter((item) => {
+        if (
+            item.to === "/financeiro" &&
+            import.meta.env.VITE_FINANCEIRO_SEMANAL_ENABLED === "false"
+        ) {
+            return false;
+        }
+
         if (item.to === "/minha-subscricao") {
             return Boolean(tenant && isTenantAdmin);
         }

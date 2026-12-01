@@ -3,7 +3,9 @@
 use App\Http\Controllers\FinanceiroSemanalController;
 use Illuminate\Support\Facades\Route;
 
-Route::prefix('financeiro')->group(function (): void {
+Route::prefix('financeiro')
+    ->middleware(\App\Http\Middleware\EnsureFinanceiroSemanalReady::class)
+    ->group(function (): void {
 
     Route::get(
         '/motoristas',

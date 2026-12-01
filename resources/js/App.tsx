@@ -554,7 +554,11 @@ export default function App() {
 
                             <Route
                                 path="financeiro"
-                                element={<FinanceiroPage />}
+                                element={
+                                    import.meta.env.VITE_FINANCEIRO_SEMANAL_ENABLED !== "false"
+                                        ? <FinanceiroPage />
+                                        : <Navigate to="/painel" replace />
+                                }
                             />
 
                             <Route
