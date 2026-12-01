@@ -392,6 +392,11 @@ final class SaasCreditGrantService
                 'late_payment_review.resolution'
             ) !== null ||
 
+            data_get(
+                $p->metadata,
+                'late_payment_review.refund_request'
+            ) !== null ||
+
             !filled(data_get(
                 $p->metadata,
                 'late_payment_review.verified_at'

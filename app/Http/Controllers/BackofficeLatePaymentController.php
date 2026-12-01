@@ -16,6 +16,7 @@ class BackofficeLatePaymentController extends Controller
         'reported',
         'verified_for_manual_review',
         'under_review',
+        'refund_requested',
         'resolution_recorded',
     ];
 
@@ -131,6 +132,289 @@ class BackofficeLatePaymentController extends Controller
                 'metadata->advance_payment',
                 true
             );
+    }
+
+    public function mixedQueue(Request $request): JsonResponse
+    {
+        abort_unless($request->user()?->isSuperAdmin(), 403);
+
+        if (array_diff(array_keys($request->all()), ['page'])) {
+            throw ValidationException::withMessages([
+                'request' => 'Parâmetros não permitidos.',
+            ]);
+        }
+
+        $input = $request->validate([
+            'page' => ['sometimes', 'integer', 'min:1', 'max:100000'],
+        ]);
+
+        $result = BillingCharge::query()
+            ->useWritePdo()
+            ->where('source_type', BillingCharge::SOURCE_SAAS_SUBSCRIPTION)
+            ->where('status', BillingCharge::STATUS_PENDING)
+            ->where('metadata->credit_settlement->kind', 'partial_credit')
+            ->with(['tenant', 'payments'])
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->paginate(15, ['*'], 'page', (int) ($input['page'] ?? 1));
+
+        return response()->json([
+            'data' => $result->getCollection()
+                ->map(fn (BillingCharge $c) => $this->mixedQueueItem($c))
+                ->values(),
+
+            'meta' => [
+                'current_page' => $result->currentPage(),
+                'last_page' => $result->lastPage(),
+                'total' => $result->total(),
+            ],
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
+    private function mixedQueueItem(BillingCharge $c): array
+    {
+        $credit = data_get($c->metadata, 'credit_settlement.amount_cents');
+        $external = data_get($c->metadata, 'credit_settlement.external_cents');
+        $total = data_get($c->metadata, 'credit_settlement.total_cents');
+
+        $state = data_get($c->metadata, 'credit_issuance.state');
+        $started = data_get($c->metadata, 'credit_issuance.started_at');
+        $issued = data_get($c->metadata, 'credit_issuance.issued_at');
+
+        $decimal = static fn (int $n): string =>
+            sprintf('%d.%02d', intdiv($n, 100), $n % 100);
+
+        $valid =
+            is_int($total) &&
+            is_int($credit) &&
+            is_int($external) &&
+            $total <= 999999999999 &&
+            $credit > 0 &&
+            $credit < $total &&
+            $external === $total - $credit &&
+            $decimal($total) === (string) $c->total &&
+            (string) $c->subtotal === (string) $c->total &&
+            (string) $c->discount === '0.00' &&
+            $c->currency === 'EUR' &&
+            !$c->paid_at &&
+            $c->tenant !== null &&
+            data_get($c->metadata, 'renewal') === true &&
+            data_get($c->metadata, 'initial_checkout') === false &&
+            data_get($c->metadata, 'credit_settlement.version') === 1 &&
+            data_get($c->metadata, 'credit_closure') === null &&
+            data_get($c->metadata, 'settlement_kind') === null;
+
+        $status = 'review';
+        $action = null;
+
+        $p = $c->payments->count() === 1
+            ? $c->payments->first()
+            : null;
+
+        if (
+            $valid &&
+            $state === 'prepared' &&
+            $started === null &&
+            $issued === null &&
+            $c->payments->isEmpty()
+        ) {
+            $status = 'prepared';
+
+            if (config('billing.credits.enabled', false) === true) {
+                $action = 'cancel_prepared';
+            }
+
+        } elseif (
+            $valid &&
+            $state === 'started' &&
+            filled($started) &&
+            $issued === null &&
+            $c->payments->isEmpty() &&
+            data_get($c->metadata, 'credit_issuance.sandbox') === false
+        ) {
+            $status = 'issuance_uncertain';
+            $action = 'recover_missing';
+
+        } elseif (
+            $valid &&
+            $state === 'issued' &&
+            filled($started) &&
+            filled($issued) &&
+            $p &&
+            $p->status === BillingPayment::STATUS_PENDING &&
+            !$p->paid_at &&
+            $p->expires_at &&
+            $p->provider === 'ifthenpay' &&
+            $p->method === BillingPayment::METHOD_MULTIBANCO &&
+            $p->currency === 'EUR' &&
+            (string) $p->amount === $decimal($external) &&
+            $p->provider_reference === $c->number &&
+            data_get($p->metadata, 'payment_kind') === 'partial_credit_external' &&
+            data_get($p->metadata, 'mock') === false &&
+            data_get($p->metadata, 'sandbox') === false &&
+            data_get($p->metadata, 'late_payment_review.state') === null &&
+            data_get($c->metadata, 'credit_issuance.sandbox') === false &&
+            preg_match('/\A[0-9]{5}\z/', (string) $p->entity) &&
+            preg_match('/\A[0-9]{9}\z/', (string) $p->reference)
+        ) {
+            $status = $p->expires_at->isPast()
+                ? 'reference_expired'
+                : 'reference_ready';
+
+            if ($status === 'reference_expired') {
+                $action = 'close_issued';
+            }
+        }
+
+        // Action suggestions are not mutation authorization.
+        // Each financial endpoint revalidates its own context.
+
+        return [
+            'id' => $c->id,
+            'number' => $c->number,
+            'tenant' => $c->tenant?->nome,
+            'currency' => $c->currency,
+
+            'total_cents' => $valid ? $total : null,
+            'credit_cents' => $valid ? $credit : null,
+            'external_cents' => $valid ? $external : null,
+
+            'status' => $status,
+            'action' => $action,
+
+            'created_at' => $c->created_at?->toIso8601String(),
+            'expires_at' => $p?->expires_at?->toIso8601String(),
+        ];
+    }
+
+    public function cancelPreparedMixed(
+        Request $request,
+        string $id
+    ): JsonResponse {
+        abort_unless($request->user()?->isSuperAdmin(), 403);
+
+        if (array_diff(
+            array_keys($request->all()),
+            ['confirmation', 'notes']
+        )) {
+            throw ValidationException::withMessages([
+                'request' => 'Parâmetros não permitidos.',
+            ]);
+        }
+
+        $input = $request->validate([
+            'confirmation' => ['required', 'string', 'max:50'],
+            'notes' => ['required', 'string', 'min:20', 'max:1000'],
+        ]);
+
+        $c = DB::transaction(function () use (
+            $id, $input, $request
+        ): BillingCharge {
+
+            $hint = BillingCharge::query()
+                ->useWritePdo()
+                ->findOrFail($id);
+
+            abort_unless(
+                $hint->source_type === BillingCharge::SOURCE_SAAS_SUBSCRIPTION,
+                404
+            );
+
+            // Lock order:
+            // subscription -> charge -> payments -> wallet.
+
+            $s = \App\Models\SaasSubscription::query()
+                ->lockForUpdate()
+                ->findOrFail($hint->source_id);
+
+            $current = BillingCharge::query()
+                ->lockForUpdate()
+                ->findOrFail($id);
+
+            $current->setRelation(
+                'payments',
+                $current->payments()->lockForUpdate()->get()
+            );
+
+            $requestId = data_get(
+                $current->metadata,
+                'credit_settlement.request_id'
+            );
+
+            if (
+                $current->source_type !== BillingCharge::SOURCE_SAAS_SUBSCRIPTION ||
+                $current->source_id !== $s->id ||
+                $current->tenant_id !== $s->tenant_id ||
+                $current->status !== BillingCharge::STATUS_PENDING ||
+                $current->number !== $input['confirmation'] ||
+                mb_strlen(trim($input['notes'])) < 20 ||
+                data_get($current->metadata, 'credit_settlement.kind') !== 'partial_credit' ||
+                !is_string($requestId) ||
+                !\Illuminate\Support\Str::isUuid($requestId) ||
+                $current->idempotency_key !==
+                    'saas-credit-partial:'.$s->id.':'.strtolower($requestId) ||
+                $this->mixedQueueItem($current)['action'] !== 'cancel_prepared'
+            ) {
+                throw ValidationException::withMessages([
+                    'payment' =>
+                        'Preparação incompatível. Reserva preservada.',
+                ]);
+            }
+
+            app(
+                \App\Services\Billing\SaasCreditAllocationService::class
+            )->assertPartialReservation($current, true);
+
+            $closed = app(
+                \App\Services\SaasRenewalService::class
+            )->cancelPreparedPartialCreditRenewal(
+                $s->tenant_id,
+                $requestId
+            );
+
+            if (
+                $closed->id !== $current->id ||
+                $closed->status !== BillingCharge::STATUS_CANCELED
+            ) {
+                throw new \LogicException('Encerramento incompatível.');
+            }
+
+            $meta = $closed->metadata;
+
+            $meta['credit_closure'] = [
+                'kind' => 'never_started',
+
+                'closed_by_user_id' =>
+                    (string) $request->user()->id,
+
+                'closed_at' =>
+                    data_get($meta, 'credit_issuance.closed_at'),
+
+                'notes' => trim($input['notes']),
+
+                'provider_confirmation_declared' => false,
+
+                'payment_lookup_empty' => false,
+            ];
+
+            $closed->metadata = $meta;
+            $closed->save();
+
+            return $closed;
+
+        }, 1);
+
+        return response()->json([
+            'message' => 'Preparação encerrada e reserva libertada.',
+
+            'data' => [
+                'charge_id' => $c->id,
+                'status' => $c->status,
+
+                'released_cents' =>
+                    data_get($c->metadata, 'credit_settlement.amount_cents'),
+            ],
+        ])->header('Cache-Control', 'private, no-store');
     }
 
     public function advances(Request $request): JsonResponse
@@ -709,6 +993,111 @@ class BackofficeLatePaymentController extends Controller
                 'matched' => $matched,
                 'financial_state_changed' => false,
                 'checked_at' => now()->toIso8601String(),
+            ],
+        ])->header(
+            'Cache-Control',
+            'private, no-store'
+        );
+    }
+
+    public function closeIssuedMixed(
+        Request $request,
+        string $id
+    ): JsonResponse {
+        abort_unless($request->user()?->isSuperAdmin(), 403);
+
+        $input = $request->validate([
+            'confirmation' => ['required', 'string', 'max:50'],
+            'notes' => ['required', 'string', 'min:20', 'max:1000'],
+            'external_reference' => ['required', 'string', 'min:5', 'max:150'],
+            'provider_confirmed' => ['required', 'boolean'],
+        ]);
+
+        if (
+            array_diff(array_keys($request->all()), array_keys($input)) ||
+            $input['provider_confirmed'] !== true
+        ) {
+            throw ValidationException::withMessages([
+                'payment' => 'Confirmação documental obrigatória.',
+            ]);
+        }
+
+        try {
+            $charge = app(
+                \App\Services\Billing\IfthenpayReconciliationService::class
+            )->closeIssuedMixed(
+                $id,
+                $request->user(),
+                $input
+            );
+        } catch (
+            \Illuminate\Http\Client\ConnectionException |
+            \RuntimeException $exception
+        ) {
+            throw ValidationException::withMessages([
+                'payment' => 'Consulta ou encerramento incompatível. Reserva preservada.',
+            ]);
+        }
+
+        return response()->json([
+            'message' => 'Referência encerrada e reserva libertada.',
+            'data' => [
+                'charge_id' => $charge->id,
+                'status' => $charge->status,
+                'released_cents' => data_get(
+                    $charge->metadata,
+                    'credit_settlement.amount_cents'
+                ),
+            ],
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function recoverMissingMixed(
+        Request $request,
+        string $id
+    ): JsonResponse {
+        abort_unless(
+            $request->user()?->isSuperAdmin(),
+            403
+        );
+
+        if ($request->all() !== []) {
+            throw ValidationException::withMessages([
+                'payment' =>
+                    'A recuperação não aceita parâmetros financeiros.',
+            ]);
+        }
+
+        try {
+
+            $payment = app(
+                \App\Services\Billing\IfthenpayReconciliationService::class
+            )->recoverMissingMixed(
+                $id,
+                $request->user()
+            );
+
+        } catch (
+            \Illuminate\Http\Client\ConnectionException |
+            \RuntimeException $exception
+        ) {
+            throw ValidationException::withMessages([
+                'payment' =>
+                    'Evidência externa incompatível ou indisponível. Reserva preservada.',
+            ]);
+        }
+
+        return response()->json([
+            'message' =>
+                'Pagamento misto original recuperado e liquidado.',
+
+            'data' => [
+                'payment_id' => $payment->id,
+                'status' => $payment->status,
+                'amount' => $payment->amount,
+                'currency' => $payment->currency,
+
+                'financial_state_changed' => true,
             ],
         ])->header(
             'Cache-Control',
@@ -1580,8 +1969,11 @@ class BackofficeLatePaymentController extends Controller
             !filled($payment->external_id) ||
             !filled($payment->provider_reference) ||
             (float) $payment->amount <= 0 ||
-            (string) $payment->amount !==
-                (string) $charge->total ||
+            (
+                data_get($charge->metadata, 'credit_settlement.kind')
+                    !== 'partial_credit' &&
+                (string) $payment->amount !== (string) $charge->total
+            ) ||
             $payment->currency !== $charge->currency
         ) {
             throw ValidationException::withMessages([
@@ -1623,6 +2015,20 @@ class BackofficeLatePaymentController extends Controller
         Request $request,
         string $id
     ): JsonResponse {
+        abort_unless($request->user()?->isSuperAdmin(), 403);
+
+        if ($request->input('action') === 'cancel_refund') {
+            return $this->cancelRefund($request, $id);
+        }
+
+        if (in_array(
+            $request->input('action'),
+            ['request_refund', 'confirm_refund'],
+            true
+        )) {
+            return $this->refundAction($request, $id);
+        }
+
         $data = $request->validate([
             'action' => [
                 'required',
@@ -1641,7 +2047,6 @@ class BackofficeLatePaymentController extends Controller
                 'required_if:action,record_resolution',
                 'nullable',
                 Rule::in([
-                    'external_refund_declared',
                     'external_credit_declared',
                 ]),
             ],
@@ -1679,6 +2084,15 @@ class BackofficeLatePaymentController extends Controller
                     'late_payment_review',
                     []
                 );
+
+                if (
+                    data_get($review, 'refund_request') !== null ||
+                    data_get($review, 'resolution') !== null
+                ) {
+                    $this->rejectRefund(
+                        'Já existe um pedido ou resolução registada.'
+                    );
+                }
 
                 $currentState = $review['state'] ?? null;
 
@@ -1761,6 +2175,928 @@ class BackofficeLatePaymentController extends Controller
             'message' =>
                 'Registo administrativo atualizado. Nenhum pagamento ou acesso foi alterado.',
             'data' => $this->serialize($payment),
+        ]);
+    }
+
+    private function refundAction(
+        Request $request,
+        string $id
+    ): JsonResponse {
+        $confirm = $request->input('action') === 'confirm_refund';
+
+        $rules = [
+            'action' => [
+                'required',
+                Rule::in(['request_refund', 'confirm_refund']),
+            ],
+            'confirmation' => ['required', 'string', 'max:50'],
+            'notes' => ['required', 'string', 'min:20', 'max:2000'],
+        ];
+
+        if ($confirm) {
+            $rules += [
+                'refund_request_id' => ['required', 'uuid'],
+                'refund_amount_cents' => [
+                    'required', 'integer', 'min:1', 'max:999999999999',
+                ],
+                'external_reference' => [
+                    'required', 'string',
+                    'regex:/\A[A-Za-z0-9][A-Za-z0-9._\/-]{4,119}\z/',
+                ],
+                'refund_date' => ['required', 'date_format:Y-m-d'],
+                'refund_executed' => ['required', 'boolean'],
+            ];
+        }
+
+        if (array_diff(
+            array_keys($request->all()),
+            array_keys($rules)
+        )) {
+            $this->rejectRefund('Parâmetros não permitidos.');
+        }
+
+        $input = $request->validate($rules);
+        $input['notes'] = trim($input['notes']);
+
+        if (
+            mb_strlen($input['notes']) < 20 ||
+            ($confirm && (
+                $input['refund_executed'] !== true ||
+                !is_int($input['refund_amount_cents'])
+            ))
+        ) {
+            $this->rejectRefund('Confirmação documental inválida.');
+        }
+
+        $this->ensureRefundReferenceGuard();
+
+        $actor = (string) $request->user()->id;
+        $state = $confirm ? 'refund_requested' : 'under_review';
+
+        $evidence = null;
+        $snapshot = null;
+
+        if (!$confirm) {
+
+            // Validate before the read-only provider request.
+            // Never hold database locks during HTTP.
+
+            [$p, $c, $identity] = DB::transaction(
+                fn () => $this->refundContext(
+                    $id,
+                    $state,
+                    $input['confirmation']
+                ),
+                1
+            );
+
+            $snapshot = [
+                $p->getAttributes(),
+                $c->getAttributes(),
+            ];
+
+            $evidence = $this->readRefundReceipt(
+                $p,
+                $c,
+                $identity
+            );
+        }
+
+        $payment = DB::transaction(function () use (
+            $id,
+            $state,
+            $input,
+            $actor,
+            $confirm,
+            $snapshot,
+            $evidence
+        ) {
+
+            [$p, $c, $identity] = $this->refundContext(
+                $id,
+                $state,
+                $input['confirmation']
+            );
+
+            $meta = $p->metadata;
+            $review = $meta['late_payment_review'];
+            $events = $review['events'] ?? [];
+
+            if (!is_array($events) || !array_is_list($events)) {
+                $this->rejectRefund('Histórico incompatível.');
+            }
+
+            $now = now();
+
+            $next = $confirm
+                ? 'resolution_recorded'
+                : 'refund_requested';
+
+            $event = [
+                'action' => $input['action'],
+                'from_state' => $state,
+                'to_state' => $next,
+                'at' => $now->toIso8601String(),
+                'by_user_id' => $actor,
+                'notes' => $input['notes'],
+            ];
+
+            if (!$confirm) {
+
+                if (
+                    $snapshot !== [
+                        $p->getAttributes(),
+                        $c->getAttributes(),
+                    ] ||
+                    data_get($review, 'refund_request') !== null ||
+                    $evidence['account_hash'] !==
+                        $this->refundAccountHash()
+                ) {
+                    $this->rejectRefund(
+                        'A situação ou a conta externa foi alterada.'
+                    );
+                }
+
+                $review['refund_request'] = [
+                    'id' => (string) \Illuminate\Support\Str::uuid(),
+                    'amount_cents' => $identity['amount_cents'],
+                    'currency' => 'EUR',
+                    'identity' => $identity,
+                    'receipt_evidence' => $evidence,
+                    'requested_at' => $now->toIso8601String(),
+                    'requested_date' => $now->copy()
+                        ->setTimezone('Europe/Lisbon')
+                        ->toDateString(),
+                    'requested_by_user_id' => $actor,
+                    'notes' => $input['notes'],
+                ];
+
+            } else {
+
+                $refund = $review['refund_request'] ?? null;
+
+                $today = $now->copy()
+                    ->setTimezone('Europe/Lisbon')
+                    ->toDateString();
+
+                $storedDate = data_get(
+                    $refund,
+                    'requested_date'
+                );
+
+                $reference = strtoupper(
+                    $input['external_reference']
+                );
+
+                $storedIdentity = data_get(
+                    $refund,
+                    'identity'
+                );
+
+                if (is_array($storedIdentity)) {
+                    ksort($storedIdentity);
+                }
+
+                ksort($identity);
+
+                if (
+                    !is_array($refund) ||
+                    ($refund['id'] ?? null) !==
+                        $input['refund_request_id'] ||
+                    ($refund['amount_cents'] ?? null) !==
+                        $identity['amount_cents'] ||
+                    $input['refund_amount_cents'] !==
+                        $identity['amount_cents'] ||
+                    ($refund['currency'] ?? null) !== 'EUR' ||
+                    $storedIdentity !== $identity ||
+                    data_get($refund, 'receipt_evidence.source') !==
+                        'ifthenpay_payments_read' ||
+                    !is_string($storedDate) ||
+                    !preg_match(
+                        '/\A\d{4}-\d{2}-\d{2}\z/',
+                        $storedDate
+                    ) ||
+                    $input['refund_date'] < $storedDate ||
+                    $input['refund_date'] > $today ||
+                    BillingPayment::query()
+                        ->useWritePdo()
+                        ->where('id', '<>', $p->id)
+                        ->whereRaw(
+                            $this->refundReferenceExpression().' = ?',
+                            [$reference]
+                        )
+                        ->exists()
+                ) {
+                    $this->rejectRefund(
+                        'Pedido, montante, data ou referência de reembolso incompatível.'
+                    );
+                }
+
+                $review['resolution'] = [
+                    'type' =>
+                        'external_refund_execution_declared',
+
+                    'refund_request_id' => $refund['id'],
+                    'amount_cents' => $identity['amount_cents'],
+                    'currency' => 'EUR',
+                    'external_reference' => $reference,
+                    'refund_date' => $input['refund_date'],
+                    'notes' => $input['notes'],
+                    'recorded_at' => $now->toIso8601String(),
+                    'recorded_by_user_id' => $actor,
+
+                    // This is an administrative declaration.
+                    // It is not a provider-confirmed refund.
+
+                    'externally_declared' => true,
+                    'provider_refund_verified' => false,
+                ];
+
+                $event['resolution_type'] =
+                    $review['resolution']['type'];
+
+                $event['external_reference'] = $reference;
+            }
+
+            $event['refund_request_id'] =
+                $review['refund_request']['id'];
+
+            $event['amount_cents'] =
+                $identity['amount_cents'];
+
+            $events[] = $event;
+
+            $review['events'] = $events;
+            $review['state'] = $next;
+            $review['updated_at'] = $now->toIso8601String();
+
+            $meta['late_payment_review'] = $review;
+
+            // Do not change payment status, charge status,
+            // paid_at, subscriptions, grants or allocations.
+
+            $p->metadata = $meta;
+            try {
+
+                $p->save();
+
+            } catch (\Illuminate\Database\UniqueConstraintViolationException $e) {
+
+                if (
+                    !$confirm ||
+                    !str_contains(
+                        $e->getMessage(),
+                        'bp_refund_receipt_uq'
+                    )
+                ) {
+                    throw $e;
+                }
+
+                $this->rejectRefund(
+                    'Identificador de devolução já utilizado.'
+                );
+            }
+
+            return $p->load('charge.tenant');
+
+        }, 1);
+
+        return response()->json([
+            'message' => $confirm
+                ? 'Execução do reembolso declarada administrativamente. Sem transferência pelo FrotaPro.'
+                : 'Pedido de reembolso registado. Nenhuma devolução efetuada pelo FrotaPro.',
+
+            'data' => $this->serialize($payment),
+
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
+    private function refundReferenceExpression(): string
+    {
+        $path = "JSON_EXTRACT(metadata, '$.late_payment_review.resolution.external_reference')";
+
+        return DB::connection()->getDriverName() === 'sqlite'
+            ? "UPPER(TRIM({$path}))"
+            : "UPPER(TRIM(JSON_UNQUOTE({$path})))";
+    }
+
+    private function ensureRefundReferenceGuard(): void
+    {
+        $connection = DB::connection();
+        $driver = $connection->getDriverName();
+        $valid = false;
+
+        if ($driver === 'sqlite') {
+
+            $type = "JSON_EXTRACT(metadata, '$.late_payment_review.resolution.type')";
+
+            $expression = "CASE WHEN {$type} = 'external_refund_execution_declared' THEN ".
+                $this->refundReferenceExpression().
+                " ELSE NULL END";
+
+            $index = $connection->selectOne(
+                "SELECT sql FROM sqlite_master
+                 WHERE type = 'index'
+                 AND tbl_name = 'billing_payments'
+                 AND name = ?",
+                ['bp_refund_receipt_uq'],
+                false
+            );
+
+            $valid = ($index->sql ?? null) ===
+                'CREATE UNIQUE INDEX bp_refund_receipt_uq ON billing_payments ('.
+                $expression.')';
+
+        } elseif (in_array($driver, ['mysql', 'mariadb'], true)) {
+
+            $schema = $connection->getSchemaBuilder();
+
+            $valid =
+                $schema->hasColumn(
+                    'billing_payments',
+                    'refund_reference_key'
+                ) &&
+
+                collect(
+                    $schema->getIndexes('billing_payments')
+                )->contains(fn ($index) =>
+                    $index['name'] === 'bp_refund_receipt_uq' &&
+                    $index['unique'] &&
+                    $index['columns'] === ['refund_reference_key']
+                );
+        }
+
+        abort_unless(
+            $valid,
+            503,
+            'Proteção de unicidade dos reembolsos indisponível.'
+        );
+    }
+
+    private function cancelRefund(
+        Request $request,
+        string $id
+    ): JsonResponse {
+        $rules = [
+            'action' => [
+                'required',
+                Rule::in(['cancel_refund']),
+            ],
+            'confirmation' => ['required', 'string', 'max:50'],
+            'notes' => ['required', 'string', 'min:20', 'max:2000'],
+            'refund_request_id' => ['required', 'uuid'],
+            'no_transfer_started' => ['required', 'boolean'],
+        ];
+
+        if (array_diff(
+            array_keys($request->all()),
+            array_keys($rules)
+        )) {
+            $this->rejectRefund('Parâmetros não permitidos.');
+        }
+
+        $input = $request->validate($rules);
+        $notes = trim($input['notes']);
+
+        if (
+            $input['no_transfer_started'] !== true ||
+            mb_strlen($notes) < 20
+        ) {
+            $this->rejectRefund(
+                'Confirme que nenhuma devolução foi iniciada ou executada.'
+            );
+        }
+
+        $payment = DB::transaction(function () use (
+            $id,
+            $input,
+            $notes,
+            $request
+        ) {
+            [$p, $c, $identity] = $this->refundContext(
+                $id,
+                'refund_requested',
+                $input['confirmation']
+            );
+
+            $meta = $p->metadata;
+            $review = $meta['late_payment_review'];
+            $refund = $review['refund_request'] ?? null;
+
+            $storedIdentity = data_get($refund, 'identity');
+
+            if (is_array($storedIdentity)) {
+                ksort($storedIdentity);
+            }
+
+            ksort($identity);
+
+            $events = $review['events'] ?? [];
+            $archive = $review['cancelled_refund_requests'] ?? [];
+
+            if (
+                !is_array($refund) ||
+
+                ($refund['id'] ?? null) !==
+                    $input['refund_request_id'] ||
+
+                ($refund['amount_cents'] ?? null) !==
+                    $identity['amount_cents'] ||
+
+                ($refund['currency'] ?? null) !== 'EUR' ||
+
+                $storedIdentity !== $identity ||
+
+                data_get($refund, 'receipt_evidence.source') !==
+                    'ifthenpay_payments_read' ||
+
+                !is_array($events) ||
+                !array_is_list($events) ||
+
+                !is_array($archive) ||
+                !array_is_list($archive) ||
+
+                collect($archive)->contains(
+                    fn ($item) =>
+                        data_get($item, 'id') === $refund['id']
+                )
+            ) {
+                $this->rejectRefund(
+                    'Pedido de reembolso incompatível.'
+                );
+            }
+
+            $at = now()->toIso8601String();
+            $actor = (string) $request->user()->id;
+
+            // Preserve the original request and receipt evidence.
+            // Cancellation is an administrative declaration.
+
+            $refund['cancellation'] = [
+                'at' => $at,
+                'by_user_id' => $actor,
+                'notes' => $notes,
+                'no_transfer_started_declared' => true,
+                'provider_refund_verified' => false,
+            ];
+
+            $archive[] = $refund;
+
+            $events[] = [
+                'action' => 'cancel_refund',
+                'from_state' => 'refund_requested',
+                'to_state' => 'under_review',
+                'at' => $at,
+                'by_user_id' => $actor,
+                'notes' => $notes,
+                'refund_request_id' => $refund['id'],
+                'amount_cents' => $identity['amount_cents'],
+                'no_transfer_started_declared' => true,
+            ];
+
+            unset($review['refund_request']);
+
+            $review['cancelled_refund_requests'] = $archive;
+            $review['events'] = $events;
+            $review['state'] = 'under_review';
+            $review['updated_at'] = $at;
+
+            $meta['late_payment_review'] = $review;
+
+            // No payment, charge, subscription or credit changes.
+
+            $p->metadata = $meta;
+            $p->save();
+
+            return $p->load('charge.tenant');
+
+        }, 1);
+
+        return response()->json([
+            'message' =>
+                'Pedido cancelado por declaração administrativa. A análise foi reaberta.',
+
+            'data' => $this->serialize($payment),
+
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
+    private function refundContext(
+        string $id,
+        string $state,
+        string $confirmation
+    ): array {
+        // Preserve the established lock order:
+        // subscription -> charge -> payment.
+
+        [$p, $c] =
+            \App\Services\Billing\BillingService::lockPaymentContext(
+                $id,
+                true
+            );
+
+        $this->assertEligible($p);
+
+        $cents = $this->advanceAmountCents(
+            (string) $p->amount
+        );
+
+        $review = data_get(
+            $p->metadata,
+            'late_payment_review'
+        );
+
+        $key = hash(
+            'sha256',
+            'ifthenpay:'.strtolower((string) $p->external_id)
+        );
+
+        if (
+            !$c->tenant_id ||
+            $c->number !== $confirmation ||
+            $p->paid_at ||
+            $c->paid_at ||
+            $p->currency !== 'EUR' ||
+            $c->currency !== 'EUR' ||
+            $cents === null ||
+            $cents <= 0 ||
+            data_get($p->metadata, 'mock') !== false ||
+            data_get($p->metadata, 'sandbox') !== false ||
+
+            !preg_match(
+                '/\A[A-Za-z0-9_-]{1,255}\z/',
+                (string) $p->external_id
+            ) ||
+
+            !preg_match(
+                '/\A[A-Za-z0-9-]{1,25}\z/',
+                (string) $p->provider_reference
+            ) ||
+
+            !preg_match(
+                '/\A[0-9]{5}\z/',
+                (string) $p->entity
+            ) ||
+
+            !preg_match(
+                '/\A[0-9]{9}\z/',
+                (string) $p->reference
+            ) ||
+
+            data_get($p->metadata, 'order_id') !==
+                $p->provider_reference ||
+
+            data_get($p->metadata, 'request_id') !==
+                $p->external_id ||
+
+            !is_array($review) ||
+            ($review['state'] ?? null) !== $state ||
+            ($review['resolution'] ?? null) !== null ||
+
+            ($review['verification_source'] ?? null) !==
+                'ifthenpay_payments_read' ||
+
+            !filled($review['verified_at'] ?? null) ||
+
+            !\App\Models\SaasSubscription::query()
+                ->whereKey($c->source_id)
+                ->where('tenant_id', $c->tenant_id)
+                ->lockForUpdate()
+                ->first() ||
+
+            $c->payments()
+                ->lockForUpdate()
+                ->get()
+                ->count() !== 1 ||
+
+            !\Illuminate\Support\Facades\Schema::hasTable(
+                'saas_credit_grants'
+            ) ||
+
+            !\Illuminate\Support\Facades\Schema::hasTable(
+                'saas_credit_allocations'
+            )
+        ) {
+            $this->rejectRefund(
+                'Pagamento não elegível para reembolso documentado.'
+            );
+        }
+
+        if (
+            BillingPayment::query()
+                ->where('provider', 'ifthenpay')
+                ->where('id', '<>', $p->id)
+                ->where(fn ($q) => $q
+                    ->where('external_id', $p->external_id)
+                    ->orWhere(
+                        'provider_reference',
+                        $p->provider_reference
+                    )
+                )
+                ->lockForUpdate()
+                ->first() ||
+
+            DB::table('saas_credit_grants')
+                ->where('billing_payment_id', $p->id)
+                ->orWhere('billing_charge_id', $c->id)
+                ->orWhere('provider_request_key', $key)
+                ->lockForUpdate()
+                ->first()
+        ) {
+            $this->rejectRefund(
+                'Identidade duplicada ou crédito já atribuído.'
+            );
+        }
+
+        $allocations = DB::table('saas_credit_allocations')
+            ->where('billing_charge_id', $c->id)
+            ->lockForUpdate()
+            ->get();
+
+        if (
+            data_get(
+                $c->metadata,
+                'credit_settlement.kind'
+            ) === 'partial_credit'
+        ) {
+
+            \App\Services\Billing\IfthenpayReconciliationService::assertClosedMixed(
+                $p,
+                $c
+            );
+
+            if (
+                $allocations->isEmpty() ||
+
+                !$allocations->every(fn ($a) =>
+                    $a->tenant_id === $c->tenant_id &&
+                    $a->state === 'released' &&
+                    $a->released_at !== null &&
+                    $a->consumed_at === null &&
+                    (int) $a->amount_cents > 0
+                ) ||
+
+                (int) $allocations->sum('amount_cents') !==
+                    data_get(
+                        $c->metadata,
+                        'credit_settlement.amount_cents'
+                    )
+            ) {
+                $this->rejectRefund(
+                    'Reserva mista original incompatível.'
+                );
+            }
+
+        } elseif (
+            $allocations->isNotEmpty() ||
+
+            data_get($c->metadata, 'credit_settlement') !== null ||
+
+            data_get($c->metadata, 'credit_issuance') !== null ||
+
+            data_get($p->metadata, 'payment_kind') ===
+                'partial_credit_external' ||
+
+            (string) $p->amount !== (string) $c->total
+        ) {
+            $this->rejectRefund(
+                'Composição monetária incompatível.'
+            );
+        }
+
+        return [
+            $p,
+            $c,
+            [
+                'payment_id' => $p->id,
+                'charge_id' => $c->id,
+                'tenant_id' => $c->tenant_id,
+                'source_id' => $c->source_id,
+                'order_id' => $p->provider_reference,
+                'request_id' => $p->external_id,
+                'entity' => $p->entity,
+                'reference' => $p->reference,
+                'amount_cents' => $cents,
+                'currency' => 'EUR',
+            ],
+        ];
+    }
+
+    private function refundAccountHash(): string
+    {
+        $mb = trim((string) config(
+            'billing.providers.ifthenpay.mb_key',
+            ''
+        ));
+
+        $appKey = (string) config('app.key');
+
+        if (
+            $mb === '' ||
+            $appKey === '' ||
+            !config('billing.providers.ifthenpay.enabled') ||
+            config(
+                'billing.providers.ifthenpay.sandbox',
+                true
+            ) !== false
+        ) {
+            $this->rejectRefund(
+                'Conta Multibanco indisponível.'
+            );
+        }
+
+        return hash_hmac('sha256', $mb, $appKey);
+    }
+
+    private function readRefundReceipt(
+        BillingPayment $p,
+        BillingCharge $c,
+        array $identity
+    ): array {
+        $hash = $this->refundAccountHash();
+
+        $mb = trim((string) config(
+            'billing.providers.ifthenpay.mb_key',
+            ''
+        ));
+
+        $bo = trim((string) config(
+            'billing.providers.ifthenpay.backoffice_key',
+            ''
+        ));
+
+        $originalHash = data_get(
+            $c->metadata,
+            'credit_issuance.mb_key_hash'
+        ) ?? data_get(
+            $c->metadata,
+            'advance_issuance.mb_key_hash'
+        );
+
+        if (
+            $bo === '' ||
+            ($originalHash !== null && $originalHash !== $hash)
+        ) {
+            $this->rejectRefund(
+                'Conta de origem incompatível.'
+            );
+        }
+
+        try {
+
+            // Query incoming payments only.
+            // Never invoke a refund or transfer endpoint.
+
+            $response =
+                \Illuminate\Support\Facades\Http::acceptJson()
+                    ->asJson()
+                    ->timeout(15)
+                    ->post(
+                        (string) config(
+                            'billing.providers.ifthenpay.reconciliation_url',
+                            'https://api.ifthenpay.com/v2/payments/read'
+                        ),
+                        [
+                            'boKey' => $bo,
+                            'orderId' => $p->provider_reference,
+                        ]
+                    );
+
+            $body = $response->json();
+
+        } catch (\Throwable) {
+
+            $this->rejectRefund(
+                'Consulta externa indisponível.'
+            );
+        }
+
+        if (
+            !$response->successful() ||
+            !is_array($body) ||
+            (string) ($body['status'] ?? '') !== '200' ||
+            !is_array($body['payments'] ?? null) ||
+            count($body['payments']) !== 1
+        ) {
+            $this->rejectRefund(
+                'Não existe um único pagamento externo confirmado.'
+            );
+        }
+
+        $r = array_values($body['payments'])[0];
+
+        if (!is_array($r)) {
+            $this->rejectRefund('Registo externo inválido.');
+        }
+
+        $raw = $r['amount'] ?? null;
+        $date = $r['paymentDate'] ?? null;
+
+        if (
+            !is_string($r['subEntity'] ?? null) ||
+
+            !hash_equals($mb, $r['subEntity']) ||
+
+            ($r['orderId'] ?? null) !==
+                $identity['order_id'] ||
+
+            ($r['requestId'] ?? null) !==
+                $identity['request_id'] ||
+
+            ($r['reference'] ?? null) !==
+                $identity['reference'] ||
+
+            !in_array(
+                $r['entity'] ?? null,
+                ['MB', $identity['entity']],
+                true
+            ) ||
+
+            (
+                array_key_exists('currency', $r) &&
+                $r['currency'] !== 'EUR'
+            ) ||
+
+            (
+                !is_string($raw) &&
+                !is_int($raw) &&
+                !is_float($raw)
+            ) ||
+
+            $this->advanceAmountCents((string) $raw) !==
+                $identity['amount_cents'] ||
+
+            !is_string($date) ||
+
+            !preg_match(
+                '/\A\d{2}-\d{2}-\d{4} \d{2}:\d{2}:\d{2}\z/',
+                $date
+            )
+        ) {
+            $this->rejectRefund(
+                'Identidade, montante ou data externa incompatível.'
+            );
+        }
+
+        foreach (['status', 'paymentStatus'] as $field) {
+
+            if (
+                array_key_exists($field, $r) &&
+                (
+                    !is_string($r[$field]) ||
+                    !in_array(
+                        strtolower(trim($r[$field])),
+                        [
+                            'paid',
+                            'completed',
+                            'confirmed',
+                            'settled',
+                            'success',
+                        ],
+                        true
+                    )
+                )
+            ) {
+                $this->rejectRefund(
+                    'Pagamento externo não concluído.'
+                );
+            }
+        }
+
+        $at = \DateTimeImmutable::createFromFormat(
+            '!d-m-Y H:i:s',
+            $date,
+            new \DateTimeZone('Europe/Lisbon')
+        );
+
+        if (
+            !$at ||
+            $at->format('d-m-Y H:i:s') !== $date ||
+            !$p->created_at ||
+            $at->getTimestamp() < $p->created_at->timestamp ||
+            $at->getTimestamp() > now()->timestamp
+        ) {
+            $this->rejectRefund(
+                'Data do pagamento fora do intervalo permitido.'
+            );
+        }
+
+        // Persist only necessary evidence, never credentials.
+
+        return [
+            'source' => 'ifthenpay_payments_read',
+            'account_hash' => $hash,
+            'checked_at' => now()->toIso8601String(),
+            'payment_datetime' => $date,
+            'provider_entity' => $r['entity'],
+            'amount_cents' => $identity['amount_cents'],
+        ];
+    }
+
+    private function rejectRefund(string $message): never
+    {
+        throw ValidationException::withMessages([
+            'refund' => $message,
         ]);
     }
 

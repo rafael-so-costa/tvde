@@ -37,7 +37,7 @@ class TenantSubscriptionController extends Controller
         $subscriptions = SaasSubscription::query()->where('tenant_id', $tenantId);
         $subscription = (clone $subscriptions)->with('plan')->first();
 
-        $charges = BillingCharge::query()
+        $charges = BillingCharge::query()->useWritePdo()
             ->where('tenant_id', $tenantId)
             ->where('source_type', BillingCharge::SOURCE_SAAS_SUBSCRIPTION)
             ->whereIn('source_id', (clone $subscriptions)->select('id'));
@@ -51,6 +51,9 @@ class TenantSubscriptionController extends Controller
                     ->where(function ($query): void {
                         $query->whereNull('metadata->mock')
                             ->orWhere('metadata->mock', false);
+                    })->where(function ($query): void {
+                        $query->whereNull('metadata->sandbox')
+                            ->orWhere('metadata->sandbox', false);
                     });
             })
             ->selectRaw('currency, SUM(total) AS settled, SUM(discount) AS discount')
@@ -65,7 +68,40 @@ class TenantSubscriptionController extends Controller
             ->get()
             ->keyBy('currency');
 
+        // Keep the nominal totals for compatibility, but derive verified components
+        // from the same documentary policy used by CSV and PDF.
+        $verified = [];
+        (clone $charges)->where('status', BillingCharge::STATUS_PAID)
+            ->with('payments')->chunkById(200, function ($batch) use (&$verified): void {
+                foreach ($batch as $charge) {
+                    $currency = $charge->currency;
+                    $verified[$currency] ??= ['credit_cents' => 0, 'external_cents' => 0, 'unverified' => 0];
+
+                    $parts = TenantSubscriptionDocumentsController::settlement($charge);
+
+                    if (!$parts) {
+                        if (!$charge->payments->contains(fn ($p) =>
+                            $p->status === BillingPayment::STATUS_PAID &&
+                            ((bool) data_get($p->metadata, 'mock', false) ||
+                             (bool) data_get($p->metadata, 'sandbox', false)))) {
+                            $verified[$currency]['unverified']++;
+                        }
+
+                        continue;
+                    }
+
+                    foreach (['credit_cents', 'external_cents'] as $key) {
+                        if ($verified[$currency][$key] > PHP_INT_MAX - $parts[$key]) {
+                            throw new \LogicException('Limite monetário do histórico excedido.');
+                        }
+
+                        $verified[$currency][$key] += $parts[$key];
+                    }
+                }
+            });
+
         $currencies = $settled->keys()
+            ->merge(array_keys($verified))
             ->merge($pending->keys())
             ->push($subscription?->currency ?: 'EUR')
             ->unique()
@@ -77,6 +113,9 @@ class TenantSubscriptionController extends Controller
             'settled' => $this->money($settled->get($currency)?->settled ?? 0),
             'discount' => $this->money($settled->get($currency)?->discount ?? 0),
             'pending' => $this->money($pending->get($currency)?->pending ?? 0),
+            'credit_used' => TenantSubscriptionDocumentsController::decimalCents($verified[$currency]['credit_cents'] ?? 0),
+            'external_paid' => TenantSubscriptionDocumentsController::decimalCents($verified[$currency]['external_cents'] ?? 0),
+            'unverified_count' => $verified[$currency]['unverified'] ?? 0,
         ]);
 
         $history = (clone $charges)
@@ -93,14 +132,16 @@ class TenantSubscriptionController extends Controller
             ->orderByDesc('id')
             ->paginate(10);
 
-        $history->through(fn (BillingCharge $charge) => [
+        $history->through(function (BillingCharge $charge): array {
+            $parts = TenantSubscriptionDocumentsController::settlement($charge);
+            return [
             ...BillingChargeSituation::describe($charge),
             'id' => $charge->id,
             'number' => $charge->number,
             'advance_payment' =>
                 data_get($charge->metadata, 'advance_payment') === true,
-            'receipt_available' =>
-                TenantSubscriptionDocumentsController::receiptPayment($charge) !== null,
+            'receipt_available' => $parts !== null,
+            'settlement' => $parts,
             'description' => $charge->description,
             'status' => $charge->status,
             'subtotal' => $charge->subtotal,
@@ -125,8 +166,10 @@ class TenantSubscriptionController extends Controller
                 'expires_at' => $payment->expires_at?->toIso8601String(),
                 'paid_at' => $payment->paid_at?->toIso8601String(),
                 'mock' => (bool) data_get($payment->metadata, 'mock', false),
+                'sandbox' => (bool) data_get($payment->metadata, 'sandbox', false),
             ])->values(),
-        ]);
+            ];
+        });
 
         return response()->json([
             'data' => [

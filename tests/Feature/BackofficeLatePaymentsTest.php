@@ -190,7 +190,7 @@ test('5c2j registo de resolucao nao altera estados financeiros', function () {
         'action' => 'record_resolution',
         'notes' =>
             'Foi registado o comprovativo externo da operação declarada.',
-        'resolution_type' => 'external_refund_declared',
+        'resolution_type' => 'external_credit_declared',
         'external_reference' => 'TRANSFER-TEST-001',
     ])
         ->assertOk()
@@ -232,7 +232,7 @@ test('5c2j resolucao sem referencia e rejeitada', function () {
                 'action' => 'record_resolution',
                 'notes' =>
                     'Foi analisada a situação financeira com detalhe.',
-                'resolution_type' => 'external_refund_declared',
+                'resolution_type' => 'external_credit_declared',
             ]
         )
         ->assertUnprocessable()
@@ -366,11 +366,11 @@ test('advance late payment review preserves financial states and is filterable',
     $this->postJson($url, [
         'action' => 'record_resolution',
         'notes' =>
-            'Registo declarativo do reembolso efetuado externamente.',
+            'Registo declarativo do crédito efetuado externamente.',
         'resolution_type' =>
-            'external_refund_declared',
+            'external_credit_declared',
         'external_reference' =>
-            'ADVANCE-REFUND-TEST',
+            'ADVANCE-EXTERNAL-CREDIT-TEST',
     ])->assertOk()
         ->assertJsonPath(
             'data.review.state',

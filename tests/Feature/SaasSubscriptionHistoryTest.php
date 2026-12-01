@@ -536,3 +536,365 @@ test('subscription history classifies advance charges without changing financial
     expect(BillingCharge::count())->toBe(1);
     expect(BillingPayment::count())->toBe(1);
 });
+
+
+function historyCreditRecord(Tenant $tenant, bool $mixed = false): array
+{
+    $at = now()->startOfSecond();
+    $credit = $mixed ? 4998 : 2990;
+    $total = $mixed ? 6998 : 2990;
+    $amount = $mixed ? '69.98' : '29.90';
+    $kind = $mixed ? 'partial_credit' : 'full_credit';
+
+    $source = subscriptionHistoryCharge($tenant, [
+        'status' => 'expired',
+        'paid_at' => null,
+        'subtotal' => '100.00',
+        'total' => '100.00',
+    ]);
+
+    $origin = subscriptionHistoryPayment($source, [
+        'status' => 'expired',
+        'paid_at' => null,
+    ]);
+
+    $grant = (string) Str::uuid();
+
+    \Illuminate\Support\Facades\DB::table('saas_credit_grants')->insert([
+        'id' => $grant,
+        'tenant_id' => $tenant->id,
+        'billing_charge_id' => $source->id,
+        'billing_payment_id' => $origin->id,
+        'provider_request_key' => hash('sha256', $grant),
+        'amount_cents' => 10000,
+        'currency' => 'EUR',
+        'granted_by_user_id' => auth()->id(),
+        'notes' => 'PRIVATE-GRANT-NOTES',
+        'evidence' => '{}',
+        'created_at' => $at,
+    ]);
+
+    $metadata = [
+        'renewal' => true,
+        'settlement_kind' => $kind,
+        'credit_settlement' => [
+            'version' => 1,
+            'amount_cents' => $credit,
+            'request_id' => (string) Str::uuid(),
+        ],
+    ];
+
+    if ($mixed) {
+        $metadata['credit_settlement'] += [
+            'kind' => $kind,
+            'external_cents' => 2000,
+            'total_cents' => $total,
+        ];
+
+        $metadata['credit_issuance'] = [
+            'state' => 'settled',
+        ];
+    }
+
+    $charge = subscriptionHistoryCharge($tenant, [
+        'subtotal' => $amount,
+        'total' => $amount,
+        'metadata' => $metadata,
+        'paid_at' => $at,
+        'period_start' => $at,
+        'period_end' => $at->copy()->addMonth(),
+    ]);
+
+    $payment = subscriptionHistoryPayment($charge, [
+        'provider' => $mixed ? 'ifthenpay' : 'internal_credit',
+        'method' => $mixed ? 'multibanco' : 'credit',
+        'amount' => $mixed ? '20.00' : $amount,
+        'paid_at' => $at,
+        'external_id' => $mixed ? 'PRIVATE-MIXED-REQUEST' : null,
+        'provider_reference' => $mixed ? $charge->number : null,
+        'reference' => $mixed ? '123456789' : null,
+        'entity' => null,
+
+        'metadata' => $mixed ? [
+            'payment_kind' => 'partial_credit_external',
+            'mock' => false,
+            'sandbox' => false,
+            'order_id' => $charge->number,
+            'request_id' => 'PRIVATE-MIXED-REQUEST',
+
+            'ifthenpay_reconciliation' => [
+                'source' => 'ifthenpay_reconciliation',
+                'order_id' => $charge->number,
+                'request_id' => 'PRIVATE-MIXED-REQUEST',
+                'reference' => '123456789',
+                'entity' => null,
+                'provider_entity' => 'MB',
+                'amount' => '20.00',
+                'payment_datetime' => $at->format('d-m-Y H:i:s'),
+            ],
+
+            'mixed_recovery' => [
+                'source' => 'backoffice_mixed_missing_reference',
+                'provider_entity' => 'MB',
+                'verified_by_user_id' => auth()->id(),
+            ],
+        ] : [
+            'settlement_kind' => 'full_credit',
+            'credit_amount_cents' => $credit,
+            'mock' => false,
+            'sandbox' => false,
+        ],
+    ]);
+
+    $allocation = (string) Str::uuid();
+
+    \Illuminate\Support\Facades\DB::table('saas_credit_allocations')->insert([
+        'id' => $allocation,
+        'tenant_id' => $tenant->id,
+        'credit_grant_id' => $grant,
+        'billing_charge_id' => $charge->id,
+        'amount_cents' => $credit,
+        'state' => 'consumed',
+        'reserved_at' => $at,
+        'consumed_at' => $at,
+    ]);
+
+    return [$charge, $payment, $allocation];
+}
+
+function historyCreditReceiptUrl(
+    Tenant $tenant,
+    BillingCharge $charge
+): string {
+    return '/api/saas/renovacao/historico/'
+        .$charge->id
+        .'/comprovativo?expected_tenant='
+        .$tenant->id;
+}
+
+test('credit history and PDF separate full credit from monetary payment while flags are disabled', function () {
+    $tenant = subscriptionHistoryTenant($this);
+
+    config()->set('billing.credits.enabled', false);
+    config()->set('billing.credits.spending_enabled', false);
+
+    [$charge, $payment, $allocation] = historyCreditRecord($tenant);
+
+    $data = $this->getJson('/api/saas/renovacao/historico')
+        ->assertOk()
+        ->assertJsonPath('data.totals.0.settled', '29.90')
+        ->assertJsonPath('data.totals.0.credit_used', '29.90')
+        ->assertJsonPath('data.totals.0.external_paid', '0.00')
+        ->assertDontSee('PRIVATE-GRANT-NOTES')
+        ->json('data.history.items');
+
+    $item = collect($data)->firstWhere('id', $charge->id);
+
+    expect($item['receipt_available'])->toBeTrue();
+
+    expect($item['settlement'])->toBe([
+        'kind' => 'full_credit',
+        'credit_cents' => 2990,
+        'external_cents' => 0,
+    ]);
+
+    $response = $this->get(historyCreditReceiptUrl($tenant, $charge))
+        ->assertOk()
+        ->assertHeader('Content-Type', 'application/pdf');
+
+    $text = (new \Smalot\PdfParser\Parser())
+        ->parseContent($response->getContent())
+        ->getText();
+
+    expect($text)->toContain(
+        'Crédito comercial integral',
+        'Não houve pagamento monetário',
+        '0.00 EUR'
+    );
+
+    expect($payment->refresh()->status)->toBe('paid');
+
+    expect(
+        \Illuminate\Support\Facades\DB::table('saas_credit_allocations')
+            ->where('id', $allocation)
+            ->value('state')
+    )->toBe('consumed');
+
+    Http::assertNothingSent();
+});
+
+test('mixed receipt and CSV expose only the residual cash and retain nominal total', function () {
+    $tenant = subscriptionHistoryTenant($this);
+
+    [$charge] = historyCreditRecord($tenant, true);
+
+    subscriptionHistoryPayment(
+        subscriptionHistoryCharge($tenant)
+    );
+
+    $data = $this->getJson('/api/saas/renovacao/historico?status=paid')
+        ->assertOk()
+        ->assertJsonPath('data.totals.0.settled', '99.88')
+        ->assertJsonPath('data.totals.0.credit_used', '49.98')
+        ->assertJsonPath('data.totals.0.external_paid', '49.90')
+        ->assertJsonPath('data.totals.0.unverified_count', 0)
+        ->assertDontSee('PRIVATE-MIXED-REQUEST')
+        ->json('data.history.items');
+
+    $item = collect($data)->firstWhere('id', $charge->id);
+
+    expect($item['settlement'])->toBe([
+        'kind' => 'partial_credit',
+        'credit_cents' => 4998,
+        'external_cents' => 2000,
+    ]);
+
+    expect($item['payments'][0]['entity'])->toBeNull();
+
+    $csv = $this->get(
+        '/api/saas/renovacao/historico/extrato?expected_tenant='
+        .$tenant->id
+        .'&status=paid'
+    )->assertOk()->getContent();
+
+    $lines = preg_split('/\r?\n/', trim(substr($csv, 3)));
+
+    $header = str_getcsv(
+        array_shift($lines),
+        ';',
+        '"',
+        ''
+    );
+
+    $rows = array_map(
+        fn ($line) => array_combine(
+            $header,
+            str_getcsv($line, ';', '"', '')
+        ),
+        $lines
+    );
+
+    $row = collect($rows)->firstWhere(
+        'Cobrança',
+        $charge->number
+    );
+
+    expect($row['Total'])->toBe('69.98');
+    expect($row['Crédito utilizado'])->toBe('49.98');
+    expect($row['Pagamento monetário nesta cobrança'])->toBe('20.00');
+
+    expect($csv)->not->toContain(
+        'PRIVATE-GRANT-NOTES',
+        'PRIVATE-MIXED-REQUEST'
+    );
+
+    $response = $this->get(
+        historyCreditReceiptUrl($tenant, $charge)
+    )->assertOk();
+
+    $text = (new \Smalot\PdfParser\Parser())
+        ->parseContent($response->getContent())
+        ->getText();
+
+    expect($text)->toContain(
+        'Liquidação mista',
+        '49.98 EUR',
+        '20.00 EUR',
+        '69.98 EUR',
+        'Documento não fiscal'
+    );
+
+    Http::assertNothingSent();
+});
+
+test('credit receipt fails closed for unconsumed missing or foreign ledger entries and inconsistent residual', function () {
+    $tenant = subscriptionHistoryTenant($this);
+
+    [$charge, $payment, $allocation] = historyCreditRecord($tenant, true);
+
+    $db = \Illuminate\Support\Facades\DB::table('saas_credit_allocations')
+        ->where('id', $allocation);
+
+    $db->update([
+        'state' => 'reserved',
+        'consumed_at' => null,
+    ]);
+
+    $url = historyCreditReceiptUrl($tenant, $charge);
+
+    $this->getJson($url)->assertStatus(409);
+
+    $db->update([
+        'state' => 'consumed',
+        'consumed_at' => $charge->paid_at,
+    ]);
+
+    $payment->update(['amount' => '20.01']);
+
+    $this->getJson($url)->assertStatus(409);
+
+    $payment->update(['amount' => '20.00']);
+
+    $other = Tenant::query()->create([
+        'nome' => 'Outro crédito',
+        'slug' => 'history-other-credit',
+        'ativo' => true,
+    ]);
+
+    $db->update(['tenant_id' => $other->id]);
+
+    $this->getJson($url)->assertStatus(409);
+
+    $db->delete();
+
+    $this->getJson($url)->assertStatus(409);
+
+    $data = $this->getJson('/api/saas/renovacao/historico')
+        ->assertOk()
+        ->assertJsonPath('data.totals.0.credit_used', '0.00')
+        ->assertJsonPath('data.totals.0.external_paid', '0.00')
+        ->assertJsonPath('data.totals.0.unverified_count', 1)
+        ->json('data.history.items');
+
+    $item = collect($data)->firstWhere('id', $charge->id);
+
+    expect($item['settlement'])->toBeNull();
+    expect($item['receipt_available'])->toBeFalse();
+
+    Http::assertNothingSent();
+});
+
+test('sandbox and malformed credit markers never become verified monetary totals', function () {
+    $tenant = subscriptionHistoryTenant($this);
+
+    $sandbox = subscriptionHistoryCharge($tenant);
+
+    subscriptionHistoryPayment($sandbox, [
+        'metadata' => ['sandbox' => true],
+    ]);
+
+    $malformed = subscriptionHistoryCharge($tenant, [
+        'metadata' => [
+            'credit_settlement' => [
+                'version' => 1,
+            ],
+        ],
+    ]);
+
+    subscriptionHistoryPayment($malformed);
+
+    $this->getJson('/api/saas/renovacao/historico')
+        ->assertOk()
+        ->assertJsonPath('data.totals.0.settled', '29.90')
+        ->assertJsonPath('data.totals.0.credit_used', '0.00')
+        ->assertJsonPath('data.totals.0.external_paid', '0.00')
+        ->assertJsonPath('data.totals.0.unverified_count', 1);
+
+    foreach ([$sandbox, $malformed] as $charge) {
+        $this->getJson(
+            historyCreditReceiptUrl($tenant, $charge)
+        )->assertStatus(409);
+    }
+
+    Http::assertNothingSent();
+});

@@ -1796,6 +1796,60 @@ class BillingService
 
         $raw = $evidence['amount'] ?? null;
 
+        $entityMatches =
+            ($evidence['entity'] ?? null) === $p->entity;
+
+        if ($p->entity === null) {
+
+            $entityMatches =
+                data_get(
+                    $p->metadata,
+                    'mixed_recovery.source'
+                ) === 'backoffice_mixed_missing_reference' &&
+
+                data_get(
+                    $p->metadata,
+                    'mixed_recovery.provider_entity'
+                ) === 'MB' &&
+
+                filled(data_get(
+                    $p->metadata,
+                    'mixed_recovery.verified_by_user_id'
+                )) &&
+
+                (
+                    (
+                        ($evidence['source'] ?? null) ===
+                            'ifthenpay_reconciliation' &&
+
+                        array_key_exists('entity', $evidence) &&
+
+                        $evidence['entity'] === null &&
+
+                        ($evidence['provider_entity'] ?? null) === 'MB'
+                    ) ||
+
+                    (
+                        ($evidence['source'] ?? null) ===
+                            'ifthenpay_callback' &&
+
+                        $p->status === BillingPayment::STATUS_PAID &&
+
+                        $c->status === BillingCharge::STATUS_PAID &&
+
+                        data_get(
+                            $c->metadata,
+                            'settlement_kind'
+                        ) === 'partial_credit' &&
+
+                        preg_match(
+                            '/\A[0-9]{5}\z/',
+                            (string) ($evidence['entity'] ?? '')
+                        )
+                    )
+                );
+        }
+
         if (
             $simulation ||
             !in_array(
@@ -1817,7 +1871,7 @@ class BillingService
             strlen($evidence['payment_datetime']) > 100 ||
             ($evidence['order_id'] ?? null) !== $p->provider_reference ||
             ($evidence['request_id'] ?? null) !== $p->external_id ||
-            ($evidence['entity'] ?? null) !== $p->entity ||
+            !$entityMatches ||
             ($evidence['reference'] ?? null) !== $p->reference ||
             $p->billing_charge_id !== $c->id ||
             $p->provider !== 'ifthenpay' ||
@@ -1854,7 +1908,10 @@ class BillingService
             $p->provider_reference !== $c->number ||
             !preg_match('/\ASAAS-[A-F0-9]{20}\z/', $c->number) ||
             !preg_match('/\A[A-Za-z0-9_-]{1,255}\z/', (string) $p->external_id) ||
-            !preg_match('/\A[0-9]{5}\z/', (string) $p->entity) ||
+            (
+                $p->entity !== null &&
+                !preg_match('/\A[0-9]{5}\z/', (string) $p->entity)
+            ) ||
             !preg_match('/\A[0-9]{9}\z/', (string) $p->reference) ||
             data_get($p->metadata, 'payment_kind') !== 'partial_credit_external' ||
             data_get($p->metadata, 'order_id') !== $p->provider_reference ||

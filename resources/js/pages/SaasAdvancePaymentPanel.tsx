@@ -1,7 +1,6 @@
 import { useState, useRef } from "react";
 import { useMutation } from "@tanstack/react-query";
 import api from "../lib/api";
-import SaasCreditWalletPanel from "./SaasCreditWalletPanel";
 
 type Quote = {
     tenant_id: string;
@@ -149,10 +148,6 @@ export default function SaasAdvancePaymentPanel({
 
     return (
         <>
-        <SaasCreditWalletPanel
-            key={tenantId}
-            tenantId={tenantId}
-        />
 
         <section className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
             <h2 className="text-lg font-semibold">

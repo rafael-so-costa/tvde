@@ -1943,7 +1943,7 @@ test('commercial credit grant records exact amount once and prevents later exter
                 'Tentativa indevida de uma segunda regularização financeira.',
 
             'resolution_type' =>
-                'external_refund_declared',
+                'external_credit_declared',
 
             'external_reference' =>
                 'SECOND-RESOLUTION-TEST',
@@ -5769,4 +5769,3201 @@ test('mixed reconciliation preserves reservation on transport error or changed a
             $s->tenant_id
         )['reserved_cents']
     )->toBe(4998);
+});
+
+
+function saasMissingMixedFixture($test): array
+{
+    [$s, $original, $wallet, $renewal, $id, $c] =
+        saasMixedIssuanceFixture($test);
+
+    Http::fake([
+        'https://frotapro-mixed.invalid/mb' =>
+            Http::response([], 503),
+    ]);
+
+    expect(
+        fn () => app(BillingService::class)
+            ->createPartialCreditPayment($c)
+    )->toThrow(\RuntimeException::class);
+
+    expect(data_get(
+        $c->refresh()->metadata,
+        'credit_issuance.state'
+    ))->toBe('started');
+
+    expect($c->payments()->count())->toBe(0);
+
+    config()->set(
+        'billing.providers.ifthenpay.callback_key',
+        'MIXED-CALLBACK-TEST'
+    );
+
+    $test->travel(1)->days();
+
+    $row = [
+        'orderId' => $c->number,
+        'requestId' => 'RECOVERED-'.$c->number,
+        'reference' => '987654321',
+        'entity' => 'MB',
+
+        'subEntity' => (string) config(
+            'billing.providers.ifthenpay.mb_key'
+        ),
+
+        'amount' => '20.00',
+
+        'paymentDate' => now()->copy()
+            ->setTimezone('Europe/Lisbon')
+            ->format('d-m-Y H:i:s'),
+
+        'status' => 'paid',
+    ];
+
+    return [
+        $s,
+        $original,
+        $wallet,
+        $c,
+        $row,
+    ];
+}
+
+function saasMissingMixedUrl(BillingCharge $charge): string
+{
+    return '/api/backoffice/faturacao/pagamentos-tardios/mistos/'.
+        $charge->id.'/recuperar-sem-referencia';
+}
+
+test('missing mixed recovery settles verified MB payment without inventing entity or expiry and accepts later callback', function () {
+
+    [$s, $original, $wallet, $c, $row] =
+        saasMissingMixedFixture($this);
+
+    $admin = advanceRecoveryAdmin($this);
+
+    saasMixedReadFake([$row]);
+
+    $response = $this->postJson(
+        saasMissingMixedUrl($c),
+        []
+    )->assertOk()
+        ->assertJsonPath('data.status', 'paid')
+        ->assertJsonPath('data.amount', '20.00')
+        ->assertJsonPath('data.financial_state_changed', true)
+        ->assertJsonMissingPath('data.metadata');
+
+    $p = BillingPayment::findOrFail(
+        $response->json('data.payment_id')
+    );
+
+    expect($p->entity)->toBeNull();
+
+    expect($p->expires_at)->toBeNull();
+
+    expect($p->external_id)->toBe($row['requestId']);
+
+    expect($p->reference)->toBe($row['reference']);
+
+    expect($p->provider_reference)->toBe($c->number);
+
+    expect($p->amount)->toBe('20.00');
+
+    expect(data_get(
+        $p->metadata,
+        'mixed_recovery.verified_by_user_id'
+    ))->toBe($admin->id);
+
+    expect(data_get(
+        $p->metadata,
+        'mixed_recovery.provider_entity'
+    ))->toBe('MB');
+
+    expect(data_get(
+        $c->refresh()->metadata,
+        'credit_issuance.recovered_at'
+    ))->not->toBeNull();
+
+    expect(data_get(
+        $c->metadata,
+        'credit_issuance.state'
+    ))->toBe('settled');
+
+    expect($c->total)->toBe('69.98');
+
+    expect($c->status)->toBe('paid');
+
+    expect($s->refresh()->status)->toBe('active');
+
+    expect(
+        $wallet->balance($s->tenant_id)
+    )->toBe([
+        'granted_cents' => 4998,
+        'reserved_cents' => 0,
+        'consumed_cents' => 4998,
+        'available_cents' => 0,
+    ]);
+
+    $before = [
+        $s->getAttributes(),
+        $c->getAttributes(),
+        $p->getAttributes(),
+    ];
+
+    // Repeating the recovery cannot create another payment.
+
+    $this->postJson(
+        saasMissingMixedUrl($c),
+        []
+    )->assertUnprocessable();
+
+    // A subsequent authenticated provider callback
+    // can acknowledge the already settled payment.
+
+    $this->get(
+        saasMixedCallbackUrl(
+            $p,
+            ['entity' => '11990']
+        )
+    )->assertOk();
+
+    $this->get(
+        saasMixedCallbackUrl(
+            $p,
+            ['entity' => 'x11990']
+        )
+    )->assertStatus(400);
+
+    expect([
+        $s->refresh()->getAttributes(),
+        $c->refresh()->getAttributes(),
+        $p->refresh()->getAttributes(),
+    ])->toEqual($before);
+
+    expect(BillingCharge::count())->toBe(2);
+    expect(BillingPayment::count())->toBe(2);
+
+    $this->assertDatabaseCount(
+        'saas_credit_allocations',
+        1
+    );
+
+    Http::assertSent(
+        fn ($request) =>
+            $request->url() ===
+                'https://frotapro-mixed.invalid/read' &&
+            $request['orderId'] === $c->number
+    );
+
+    Http::assertSentCount(1);
+});
+
+test('missing mixed recovery preserves numeric provider entity and honours existing obligation when new spending is disabled', function () {
+
+    [$s, $original, $wallet, $c, $row] =
+        saasMissingMixedFixture($this);
+
+    advanceRecoveryAdmin($this);
+
+    $row['entity'] = '11990';
+
+    saasMixedReadFake([$row]);
+
+    config()->set('billing.credits.enabled', false);
+    config()->set('billing.credits.spending_enabled', false);
+    config()->set('billing.credits.partial_enabled', false);
+
+    $response = $this->postJson(
+        saasMissingMixedUrl($c),
+        []
+    )->assertOk();
+
+    $p = BillingPayment::findOrFail(
+        $response->json('data.payment_id')
+    );
+
+    expect($p->entity)->toBe('11990');
+    expect($p->status)->toBe('paid');
+
+    expect($c->refresh()->status)->toBe('paid');
+    expect($s->refresh()->status)->toBe('active');
+
+    config()->set('billing.credits.enabled', true);
+
+    expect(
+        $wallet->balance($s->tenant_id)['consumed_cents']
+    )->toBe(4998);
+
+    $this->get(
+        saasMixedCallbackUrl($p)
+    )->assertOk();
+
+    $this->get(
+        saasMixedCallbackUrl(
+            $p,
+            ['entity' => '00000']
+        )
+    )->assertStatus(400);
+
+    Http::assertSentCount(1);
+});
+
+test('missing mixed recovery rejects absent ambiguous divergent and invalid external evidence', function () {
+
+    [$s, $original, $wallet, $c, $row] =
+        saasMissingMixedFixture($this);
+
+    advanceRecoveryAdmin($this);
+
+    $before = [
+        $s->refresh()->getAttributes(),
+        $c->refresh()->getAttributes(),
+    ];
+
+    $cases = [
+        [],
+        [$row, $row],
+        [array_replace($row, ['amount' => '69.98'])],
+        [array_replace($row, ['subEntity' => 'OTHER-ACCOUNT'])],
+        [array_replace($row, ['status' => 'pending'])],
+        [array_replace($row, ['entity' => 'INVALID'])],
+    ];
+
+    foreach ($cases as $rows) {
+
+        saasMixedReadFake($rows);
+
+        $this->postJson(
+            saasMissingMixedUrl($c),
+            []
+        )->assertUnprocessable();
+
+        expect([
+            $s->refresh()->getAttributes(),
+            $c->refresh()->getAttributes(),
+        ])->toEqual($before);
+
+        expect($c->payments()->count())->toBe(0);
+
+        expect(
+            $wallet->balance($s->tenant_id)['reserved_cents']
+        )->toBe(4998);
+
+        Http::assertSentCount(1);
+    }
+
+    expect(BillingPayment::count())->toBe(1);
+
+    expect(
+        $wallet->balance($s->tenant_id)['consumed_cents']
+    )->toBe(0);
+});
+
+test('missing mixed recovery refuses duplicate external identity and rolls back reconstruction for suspended subscription', function () {
+
+    [$s, $original, $wallet, $c, $row] =
+        saasMissingMixedFixture($this);
+
+    advanceRecoveryAdmin($this);
+
+    $old = $original->payments()->firstOrFail();
+
+    $before = $old->getAttributes();
+
+    saasMixedReadFake([
+        array_replace(
+            $row,
+            ['requestId' => $old->external_id]
+        ),
+    ]);
+
+    $this->postJson(
+        saasMissingMixedUrl($c),
+        []
+    )->assertUnprocessable()
+        ->assertJsonPath(
+            'errors.payment.0',
+            'Identidade externa já registada.'
+        );
+
+    expect($c->payments()->count())->toBe(0);
+
+    expect(
+        $old->refresh()->getAttributes()
+    )->toEqual($before);
+
+    $s->update([
+        'status' => SaasSubscription::STATUS_SUSPENDED,
+    ]);
+
+    $chargeBefore = $c->refresh()->getAttributes();
+
+    saasMixedReadFake([$row]);
+
+    $this->postJson(
+        saasMissingMixedUrl($c),
+        []
+    )->assertUnprocessable();
+
+    expect($c->payments()->count())->toBe(0);
+
+    expect(
+        $c->refresh()->getAttributes()
+    )->toEqual($chargeBefore);
+
+    expect($s->refresh()->status)->toBe('suspended');
+
+    expect(
+        $wallet->balance($s->tenant_id)['reserved_cents']
+    )->toBe(4998);
+
+    expect(
+        $wallet->balance($s->tenant_id)['consumed_cents']
+    )->toBe(0);
+
+    expect(BillingPayment::count())->toBe(1);
+
+    Http::assertSentCount(1);
+});
+
+test('missing mixed recovery requires superadmin rejects manipulated input and changed provider account', function () {
+
+    $unknown = (string) \Illuminate\Support\Str::uuid();
+
+    $this->postJson(
+        '/api/backoffice/faturacao/pagamentos-tardios/mistos/'.
+            $unknown.'/recuperar-sem-referencia',
+        []
+    )->assertUnauthorized();
+
+    [$s, $original, $wallet, $c, $row] =
+        saasMissingMixedFixture($this);
+
+    advanceRecoveryAdmin($this);
+
+    saasMixedReadFake([$row]);
+
+    $this->postJson(
+        saasMissingMixedUrl($c),
+        ['amount' => '0.01']
+    )->assertUnprocessable();
+
+    $originalKey = config(
+        'billing.providers.ifthenpay.mb_key'
+    );
+
+    config()->set(
+        'billing.providers.ifthenpay.mb_key',
+        'CHANGED-RECOVERY-KEY'
+    );
+
+    $this->postJson(
+        saasMissingMixedUrl($c),
+        []
+    )->assertUnprocessable();
+
+    config()->set(
+        'billing.providers.ifthenpay.mb_key',
+        $originalKey
+    );
+
+    saasCreditApiManager($this, $s);
+
+    $this->postJson(
+        saasMissingMixedUrl($c),
+        []
+    )->assertForbidden();
+
+    expect($c->payments()->count())->toBe(0);
+
+    expect(data_get(
+        $c->refresh()->metadata,
+        'credit_issuance.state'
+    ))->toBe('started');
+
+    expect(
+        $wallet->balance($s->tenant_id)['reserved_cents']
+    )->toBe(4998);
+
+    Http::assertNothingSent();
+});
+
+
+function saasMixedCloseUrl(BillingCharge $c): string
+{
+    return '/api/backoffice/faturacao/pagamentos-tardios/mistos/'.
+        $c->id.'/encerrar';
+}
+
+function saasMixedCloseBody(BillingCharge $c): array
+{
+    return [
+        'confirmation' => $c->number,
+        'notes' => 'Confirmação documental de cancelamento definitivo sem pagamento.',
+        'external_reference' => 'TEST-CLOSURE-2026',
+        'provider_confirmed' => true,
+    ];
+}
+
+test('mixed closure releases only original reserved credit after documented provider cancellation', function () {
+
+    [$s, $original, $wallet, $c, $p] =
+        saasMixedSettlementFixture($this);
+
+    $admin = advanceRecoveryAdmin($this);
+
+    $this->travel(9)->days();
+
+    expect($p->expires_at->isPast())->toBeTrue();
+
+    $before = $s->refresh()->getAttributes();
+
+    saasMixedReadFake([]);
+
+    // Disabling new spending must not strand a closed obligation.
+
+    config()->set('billing.credits.enabled', false);
+    config()->set('billing.credits.spending_enabled', false);
+    config()->set('billing.credits.partial_enabled', false);
+
+    $this->postJson(
+        saasMixedCloseUrl($c),
+        saasMixedCloseBody($c)
+    )->assertOk()
+        ->assertJsonPath('data.released_cents', 4998)
+        ->assertJsonPath('data.status', 'expired');
+
+    expect($c->refresh()->status)->toBe('expired');
+    expect($p->refresh()->status)->toBe('expired');
+
+    expect($c->paid_at)->toBeNull();
+    expect($p->paid_at)->toBeNull();
+
+    expect($c->total)->toBe('69.98');
+    expect($p->amount)->toBe('20.00');
+
+    expect(data_get(
+        $c->metadata,
+        'credit_issuance.state'
+    ))->toBe('closed');
+
+    expect(data_get(
+        $c->metadata,
+        'credit_closure.closed_by_user_id'
+    ))->toBe($admin->id);
+
+    expect(
+        data_get($p->metadata, 'credit_closure')
+    )->toBe(
+        data_get($c->metadata, 'credit_closure')
+    );
+
+    config()->set('billing.credits.enabled', true);
+
+    expect($wallet->balance($s->tenant_id))->toBe([
+        'granted_cents' => 4998,
+        'reserved_cents' => 0,
+        'consumed_cents' => 0,
+        'available_cents' => 4998,
+    ]);
+
+    $this->assertDatabaseHas(
+        'saas_credit_allocations',
+        [
+            'billing_charge_id' => $c->id,
+            'state' => 'released',
+            'amount_cents' => 4998,
+        ]
+    );
+
+    $this->postJson(
+        saasMixedCloseUrl($c),
+        saasMixedCloseBody($c)
+    )->assertUnprocessable();
+
+    expect($c->payments()->count())->toBe(1);
+
+    expect(
+        $s->refresh()->getAttributes()
+    )->toEqual($before);
+
+    Http::assertSentCount(1);
+});
+
+test('mixed closure rejects unexpired reference missing confirmation and manipulated fields', function () {
+
+    [$s, $original, $wallet, $c, $p] =
+        saasMixedSettlementFixture($this);
+
+    advanceRecoveryAdmin($this);
+
+    saasMixedReadFake([]);
+
+    $body = saasMixedCloseBody($c);
+
+    $this->postJson(
+        saasMixedCloseUrl($c),
+        $body
+    )->assertUnprocessable();
+
+    $this->travel(9)->days();
+
+    foreach ([
+        ['provider_confirmed' => false],
+        ['external_reference' => ''],
+        ['confirmation' => 'OTHER-CHARGE'],
+        ['amount' => '0.01'],
+    ] as $change) {
+
+        $this->postJson(
+            saasMixedCloseUrl($c),
+            array_replace($body, $change)
+        )->assertUnprocessable();
+    }
+
+    expect($c->refresh()->status)->toBe('pending');
+    expect($p->refresh()->status)->toBe('pending');
+
+    expect(
+        $wallet->balance($s->tenant_id)['reserved_cents']
+    )->toBe(4998);
+
+    Http::assertNothingSent();
+});
+
+test('mixed closure cannot release credit when provider reports payment or lookup fails', function () {
+
+    [$s, $original, $wallet, $c, $p] =
+        saasMixedSettlementFixture($this);
+
+    advanceRecoveryAdmin($this);
+
+    $this->travel(9)->days();
+
+    $before = [
+        $c->refresh()->getAttributes(),
+        $p->refresh()->getAttributes(),
+    ];
+
+    $row = saasMixedReadRow($p);
+
+    saasMixedReadFake([$row]);
+
+    $this->postJson(
+        saasMixedCloseUrl($c),
+        saasMixedCloseBody($c)
+    )->assertUnprocessable();
+
+    Http::assertSentCount(1);
+
+    saasMixedReadFake([], 503);
+
+    $this->postJson(
+        saasMixedCloseUrl($c),
+        saasMixedCloseBody($c)
+    )->assertUnprocessable();
+
+    expect([
+        $c->refresh()->getAttributes(),
+        $p->refresh()->getAttributes(),
+    ])->toEqual($before);
+
+    expect(
+        $wallet->balance($s->tenant_id)['reserved_cents']
+    )->toBe(4998);
+
+    Http::assertSentCount(1);
+});
+
+test('mixed closure requires superadmin and refuses uncertain issuance without local reference', function () {
+
+    [$s, $original, $wallet, $c, $row] =
+        saasMissingMixedFixture($this);
+
+    advanceRecoveryAdmin($this);
+
+    saasMixedReadFake([]);
+
+    $this->postJson(
+        saasMixedCloseUrl($c),
+        saasMixedCloseBody($c)
+    )->assertUnprocessable();
+
+    saasCreditApiManager($this, $s);
+
+    $this->postJson(
+        saasMixedCloseUrl($c),
+        saasMixedCloseBody($c)
+    )->assertForbidden();
+
+    expect($c->payments()->count())->toBe(0);
+
+    expect(data_get(
+        $c->refresh()->metadata,
+        'credit_issuance.state'
+    ))->toBe('started');
+
+    expect(
+        $wallet->balance($s->tenant_id)['reserved_cents']
+    )->toBe(4998);
+
+    Http::assertNothingSent();
+});
+
+test('late mixed callback after closure enters strict manual review without consuming released credits', function () {
+
+    [$s, $original, $wallet, $c, $p] =
+        saasMixedSettlementFixture($this);
+
+    advanceRecoveryAdmin($this);
+
+    $this->travel(9)->days();
+
+    saasMixedReadFake([]);
+
+    $this->postJson(
+        saasMixedCloseUrl($c),
+        saasMixedCloseBody($c)
+    )->assertOk();
+
+    $p->refresh();
+
+    $before = $s->refresh()->getAttributes();
+
+    $this->get(
+        saasMixedCallbackUrl($p)
+    )->assertOk();
+
+    expect(data_get(
+        $p->refresh()->metadata,
+        'late_payment_review.state'
+    ))->toBe('reported');
+
+    $afterCallback = $p->getAttributes();
+
+    $this->get(
+        saasMixedCallbackUrl($p)
+    )->assertOk();
+
+    expect(
+        $p->refresh()->getAttributes()
+    )->toEqual($afterCallback);
+
+    // Reject a mismatching external account.
+
+    saasMixedReadFake([
+        array_replace(
+            saasMixedReadRow($p),
+            ['subEntity' => 'OTHER-ACCOUNT']
+        ),
+    ]);
+
+    $late = app(
+        \App\Services\Billing\IfthenpayLatePaymentService::class
+    );
+
+    expect($late->reconcile()['errors'])->toBe(1);
+
+    expect(data_get(
+        $p->refresh()->metadata,
+        'late_payment_review.state'
+    ))->toBe('reported');
+
+    // Confirm the actual residual payment.
+
+    saasMixedReadFake([
+        saasMixedReadRow($p),
+    ]);
+
+    expect($late->reconcile()['verified'])->toBe(1);
+
+    expect(data_get(
+        $p->refresh()->metadata,
+        'late_payment_review.state'
+    ))->toBe('verified_for_manual_review');
+
+    expect($p->status)->toBe('expired');
+    expect($c->refresh()->status)->toBe('expired');
+
+    expect($p->paid_at)->toBeNull();
+    expect($c->paid_at)->toBeNull();
+
+    expect($wallet->balance($s->tenant_id))->toBe([
+        'granted_cents' => 4998,
+        'reserved_cents' => 0,
+        'consumed_cents' => 0,
+        'available_cents' => 4998,
+    ]);
+
+    expect(
+        $s->refresh()->getAttributes()
+    )->toEqual($before);
+
+    expect($late->reconcile()['verified'])->toBe(0);
+
+    Http::assertSentCount(1);
+});
+
+
+function mixedApiUrl(string $action): string
+{
+    return '/api/saas/renovacao/credito/misto/'.$action;
+}
+
+function mixedApiFixture($test): array
+{
+    [$s, $original, $wallet, $renewal] =
+        saasPartialCreditFixture($test);
+
+    $manager = saasCreditApiManager($test, $s);
+
+    config()->set(
+        'billing.providers.ifthenpay.sandbox',
+        false
+    );
+
+    config()->set(
+        'billing.providers.ifthenpay.multibanco_url',
+        'https://frotapro-mixed-api.invalid/mb'
+    );
+
+    config()->set(
+        'billing.providers.ifthenpay.callback_key',
+        'MIXED-CALLBACK-TEST'
+    );
+
+    Http::swap(
+        new \Illuminate\Http\Client\Factory()
+    );
+
+    Http::preventStrayRequests();
+
+    return [
+        $s,
+        $original,
+        $wallet,
+        $manager,
+    ];
+}
+
+function mixedApiQuote(
+    $test,
+    SaasSubscription $s
+): array {
+    return $test->postJson(
+        mixedApiUrl('cotacao'),
+        ['expected_tenant' => $s->tenant_id]
+    )->assertOk()->json('data');
+}
+
+function mixedApiFake(): void
+{
+    Http::fake([
+        'https://frotapro-mixed-api.invalid/mb' =>
+            fn ($request) => Http::response([
+                'Status' => '0',
+                'Message' => 'OK',
+                'OrderId' => $request['orderId'],
+                'Amount' => $request['amount'],
+                'Entity' => '11990',
+                'Reference' => '987654321',
+                'RequestId' => 'MIXED-API-'.$request['orderId'],
+            ]),
+    ]);
+}
+
+test('mixed renewal API requires authentication authorization and enabled partial spending', function () {
+
+    $this->postJson(
+        mixedApiUrl('cotacao'),
+        []
+    )->assertUnauthorized();
+
+    $this->postJson(
+        mixedApiUrl('confirmar'),
+        []
+    )->assertUnauthorized();
+
+    $this->postJson(
+        mixedApiUrl('cancelar'),
+        []
+    )->assertUnauthorized();
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    config()->set(
+        'billing.credits.partial_enabled',
+        false
+    );
+
+    $this->postJson(
+        mixedApiUrl('cotacao'),
+        ['expected_tenant' => $s->tenant_id]
+    )->assertStatus(503);
+
+    config()->set(
+        'billing.credits.partial_enabled',
+        true
+    );
+
+    $q = mixedApiQuote($this, $s);
+
+    \App\Models\UserRole::query()
+        ->where('user_id', $manager->id)
+        ->delete();
+
+    $this->postJson(
+        mixedApiUrl('cotacao'),
+        ['expected_tenant' => $s->tenant_id]
+    )->assertForbidden();
+
+    $this->postJson(
+        mixedApiUrl('confirmar'),
+        saasCreditApiBody($q)
+    )->assertForbidden();
+
+    $this->postJson(
+        mixedApiUrl('cancelar'),
+        saasCreditApiBody($q)
+    )->assertForbidden();
+
+    $this->assertDatabaseCount(
+        'saas_credit_allocations',
+        0
+    );
+
+    Http::assertNothingSent();
+});
+
+test('mixed quote calculates residual from server balance without creating charges or reserving credit', function () {
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    $before = $s->refresh()->getAttributes();
+
+    $q = mixedApiQuote($this, $s);
+
+    expect($q['total_cents'])->toBe(6998);
+    expect($q['credit_cents'])->toBe(4998);
+    expect($q['remaining_cents'])->toBe(2000);
+    expect($q['available_cents'])->toBe('4998');
+    expect($q['balance_after_cents'])->toBe('0');
+
+    expect($q['expires_at'])
+        ->toBe(now()->timestamp + 600);
+
+    expect(BillingCharge::count())->toBe(1);
+
+    expect(
+        $s->refresh()->getAttributes()
+    )->toEqual($before);
+
+    $this->assertDatabaseCount(
+        'saas_credit_allocations',
+        0
+    );
+
+    $s->update([
+        'price_amount' => '49.98',
+    ]);
+
+    $this->postJson(
+        mixedApiUrl('cotacao'),
+        ['expected_tenant' => $s->tenant_id]
+    )->assertUnprocessable();
+
+    Http::assertNothingSent();
+});
+
+test('mixed API confirms exact signed terms and replays original payment before and after settlement', function () {
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    $q = mixedApiQuote($this, $s);
+
+    $body = saasCreditApiBody($q);
+
+    mixedApiFake();
+
+    $r = $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertOk()
+        ->assertJsonPath('data.status', 'reference_ready')
+        ->assertJsonPath('data.total_cents', 6998)
+        ->assertJsonPath('data.credit_cents', 4998)
+        ->assertJsonPath('data.remaining_cents', 2000)
+        ->assertJsonPath('data.reference', '987654321')
+        ->assertJsonMissingPath('data.metadata')
+        ->json('data');
+
+    $p = BillingPayment::findOrFail(
+        $r['payment_id']
+    );
+
+    expect($p->amount)->toBe('20.00');
+
+    expect(data_get(
+        $p->charge->metadata,
+        'credit_confirmation.actor_id'
+    ))->toBe($manager->id);
+
+    expect(
+        $wallet->balance($s->tenant_id)['reserved_cents']
+    )->toBe(4998);
+
+    $this->travel(11)->minutes();
+
+    $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertOk()
+        ->assertJsonPath('data.payment_id', $p->id);
+
+    $this->get(
+        saasMixedCallbackUrl($p)
+    )->assertOk();
+
+    $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertOk()
+        ->assertJsonPath('data.status', 'paid')
+        ->assertJsonPath('data.reference', null)
+        ->assertJsonPath('data.remaining_cents', 0);
+
+    expect(
+        $wallet->balance($s->tenant_id)['consumed_cents']
+    )->toBe(4998);
+
+    expect(BillingCharge::count())->toBe(2);
+    expect(BillingPayment::count())->toBe(2);
+
+    Http::assertSent(
+        fn ($request) =>
+            $request['amount'] === '20.00' &&
+            $request['orderId'] === $p->provider_reference
+    );
+
+    Http::assertSentCount(1);
+});
+
+test('mixed API rejects manipulated scope confirmation signature amounts and changed commercial terms', function () {
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    $q = mixedApiQuote($this, $s);
+
+    $body = saasCreditApiBody($q);
+
+    foreach ([
+        ['amount' => '0.01'],
+        ['confirmed' => false],
+        ['quote_key' => str_repeat('a', 64)],
+    ] as $bad) {
+
+        $this->postJson(
+            mixedApiUrl('confirmar'),
+            array_replace($body, $bad)
+        )->assertUnprocessable();
+    }
+
+    $this->postJson(
+        mixedApiUrl('confirmar'),
+        array_replace($body, [
+            'expected_tenant' =>
+                (string) \Illuminate\Support\Str::uuid(),
+        ])
+    )->assertStatus(409);
+
+    $s->update([
+        'price_amount' => '79.98',
+    ]);
+
+    $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertUnprocessable();
+
+    $s->update([
+        'price_amount' => '69.98',
+    ]);
+
+    $this->travel(11)->minutes();
+
+    $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertUnprocessable();
+
+    expect(BillingCharge::count())->toBe(1);
+
+    $this->assertDatabaseCount(
+        'saas_credit_allocations',
+        0
+    );
+
+    Http::assertNothingSent();
+});
+
+test('mixed API returns durable uncertain state and never retries or cancels started emission', function () {
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    $body = saasCreditApiBody(
+        mixedApiQuote($this, $s)
+    );
+
+    Http::fake([
+        'https://frotapro-mixed-api.invalid/mb' =>
+            Http::response([], 503),
+    ]);
+
+    $r = $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertStatus(202)
+        ->assertJsonPath('data.status', 'issuance_uncertain')
+        ->assertJsonPath('data.reference', null)
+        ->assertJsonPath('data.payment_id', null)
+        ->json('data');
+
+    $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertStatus(202)
+        ->assertJsonPath(
+            'data.charge_number',
+            $r['charge_number']
+        );
+
+    $this->postJson(
+        mixedApiUrl('cancelar'),
+        $body
+    )->assertUnprocessable();
+
+    expect(
+        $wallet->balance($s->tenant_id)['reserved_cents']
+    )->toBe(4998);
+
+    expect(BillingCharge::count())->toBe(2);
+    expect(BillingPayment::count())->toBe(1);
+
+    Http::assertSentCount(1);
+});
+
+test('mixed API cancels only confirmed preparation before claim and permits new quote when spending resumes', function () {
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    $body = saasCreditApiBody(
+        mixedApiQuote($this, $s)
+    );
+
+    // Deliberately fail before the external claim,
+    // exclusively in this isolated test.
+
+    $this->mock(
+        BillingService::class,
+        function ($mock) {
+
+            $mock->shouldReceive(
+                'createPartialCreditPayment'
+            )->once()->andThrow(
+                ValidationException::withMessages([
+                    'payment' => 'TEST-PRE-CLAIM',
+                ])
+            );
+        }
+    );
+
+    $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertUnprocessable();
+
+    expect(
+        $wallet->balance($s->tenant_id)['reserved_cents']
+    )->toBe(4998);
+
+    config()->set(
+        'billing.credits.spending_enabled',
+        false
+    );
+
+    config()->set(
+        'billing.credits.partial_enabled',
+        false
+    );
+
+    $this->postJson(
+        mixedApiUrl('cancelar'),
+        $body
+    )->assertOk()
+        ->assertJsonPath('data.status', 'closed');
+
+    $this->postJson(
+        mixedApiUrl('cancelar'),
+        $body
+    )->assertOk()
+        ->assertJsonPath('data.status', 'closed');
+
+    expect(
+        $wallet->balance($s->tenant_id)['available_cents']
+    )->toBe(4998);
+
+    config()->set(
+        'billing.credits.spending_enabled',
+        true
+    );
+
+    config()->set(
+        'billing.credits.partial_enabled',
+        true
+    );
+
+    $q = mixedApiQuote($this, $s);
+
+    expect($q['request_id'])
+        ->not->toBe($body['request_id']);
+
+    Http::assertNothingSent();
+});
+
+test('mixed API never returns expired reference or creates replacement for existing operation', function () {
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    $body = saasCreditApiBody(
+        mixedApiQuote($this, $s)
+    );
+
+    mixedApiFake();
+
+    $r = $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertOk()->json('data');
+
+    $this->travel(9)->days();
+
+    $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertOk()
+        ->assertJsonPath(
+            'data.status',
+            'reference_expired'
+        )
+        ->assertJsonPath(
+            'data.reference',
+            null
+        )
+        ->assertJsonPath(
+            'data.payment_id',
+            $r['payment_id']
+        );
+
+    $this->postJson(
+        mixedApiUrl('cancelar'),
+        $body
+    )->assertUnprocessable();
+
+    expect(
+        $wallet->balance($s->tenant_id)['reserved_cents']
+    )->toBe(4998);
+
+    Http::assertSentCount(1);
+});
+
+
+function mixedPersistentStatusUrl(
+    string $tenantId,
+    array $parameters = []
+): string {
+    return mixedApiUrl('estado').'?'.http_build_query(
+        ['expected_tenant' => $tenantId] + $parameters
+    );
+}
+
+test('mixed persistent status requires authorized tenant administrator and rejects manipulated scope', function () {
+
+    $unknown = (string) \Illuminate\Support\Str::uuid();
+
+    $this->getJson(
+        mixedPersistentStatusUrl($unknown)
+    )->assertUnauthorized();
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    $this->getJson(
+        mixedPersistentStatusUrl($unknown)
+    )->assertStatus(409);
+
+    $this->getJson(
+        mixedPersistentStatusUrl(
+            $s->tenant_id,
+            ['amount' => '0.01']
+        )
+    )->assertUnprocessable();
+
+    $this->getJson(
+        mixedPersistentStatusUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.tenant_id', $s->tenant_id)
+        ->assertJsonPath('data.currency', 'EUR')
+        ->assertJsonPath('data.new_payments_enabled', true)
+        ->assertJsonPath('data.operation', null);
+
+    config()->set('billing.credits.enabled', false);
+
+    $this->getJson(
+        mixedPersistentStatusUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.new_payments_enabled', false)
+        ->assertJsonPath('data.operation', null);
+
+    \App\Models\UserRole::query()
+        ->where('user_id', $manager->id)
+        ->delete();
+
+    $this->getJson(
+        mixedPersistentStatusUrl($s->tenant_id)
+    )->assertForbidden();
+
+    expect(BillingCharge::count())->toBe(1);
+
+    $this->assertDatabaseCount(
+        'saas_credit_allocations',
+        0
+    );
+
+    Http::assertNothingSent();
+});
+
+test('mixed persistent status restores existing reference without original quote and wallet reports reserved and consumed balances', function () {
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    $body = saasCreditApiBody(
+        mixedApiQuote($this, $s)
+    );
+
+    mixedApiFake();
+
+    $r = $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertOk()->json('data');
+
+    $p = BillingPayment::findOrFail($r['payment_id']);
+
+    $this->getJson(
+        saasWalletTenantUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.total_granted_cents', '4998')
+        ->assertJsonPath('data.reserved_cents', '4998')
+        ->assertJsonPath('data.consumed_cents', '0')
+        ->assertJsonPath('data.available_cents', '0');
+
+    // Recreate the authenticated session.
+    // The status request does not send quote credentials.
+
+    saasCreditApiManager($this, $s);
+
+    $this->travel(11)->minutes();
+
+    config()->set('billing.credits.enabled', false);
+    config()->set('billing.credits.spending_enabled', false);
+    config()->set('billing.credits.partial_enabled', false);
+
+    $this->getJson(
+        mixedPersistentStatusUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.new_payments_enabled', false)
+        ->assertJsonPath('data.operation.status', 'reference_ready')
+        ->assertJsonPath('data.operation.payment_id', $p->id)
+        ->assertJsonPath('data.operation.entity', '11990')
+        ->assertJsonPath('data.operation.reference', '987654321')
+        ->assertJsonPath('data.operation.external_cents', 2000)
+        ->assertJsonPath('data.operation.credit_cents', 4998)
+        ->assertJsonMissingPath('data.operation.quote_key')
+        ->assertJsonMissingPath('data.operation.metadata')
+        ->assertJsonMissingPath('data.operation.credit_confirmation');
+
+    $this->get(
+        saasMixedCallbackUrl($p)
+    )->assertOk();
+
+    $this->getJson(
+        mixedPersistentStatusUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.operation', null);
+
+    config()->set('billing.credits.enabled', true);
+
+    $this->getJson(
+        saasWalletTenantUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.total_granted_cents', '4998')
+        ->assertJsonPath('data.reserved_cents', '0')
+        ->assertJsonPath('data.consumed_cents', '4998')
+        ->assertJsonPath('data.available_cents', '0')
+        ->assertJsonPath('data.spending_enabled', false);
+
+    expect(BillingCharge::count())->toBe(2);
+    expect(BillingPayment::count())->toBe(2);
+
+    Http::assertSentCount(1);
+});
+
+test('mixed persistent status preserves uncertain issuance without provider retry or financial writes', function () {
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    $body = saasCreditApiBody(
+        mixedApiQuote($this, $s)
+    );
+
+    Http::fake([
+        'https://frotapro-mixed-api.invalid/mb' =>
+            Http::response([], 503),
+    ]);
+
+    $r = $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertStatus(202)->json('data');
+
+    $c = BillingCharge::query()
+        ->where('number', $r['charge_number'])
+        ->firstOrFail();
+
+    $before = [
+        $c->getAttributes(),
+        $s->refresh()->getAttributes(),
+    ];
+
+    saasCreditApiManager($this, $s);
+
+    config()->set('billing.credits.partial_enabled', false);
+
+    foreach (range(1, 2) as $attempt) {
+
+        $this->getJson(
+            mixedPersistentStatusUrl($s->tenant_id)
+        )->assertOk()
+            ->assertJsonPath('data.new_payments_enabled', false)
+            ->assertJsonPath('data.operation.status', 'issuance_uncertain')
+            ->assertJsonPath('data.operation.charge_number', $c->number)
+            ->assertJsonPath('data.operation.reference', null)
+            ->assertJsonPath('data.operation.payment_id', null);
+    }
+
+    expect([
+        $c->refresh()->getAttributes(),
+        $s->refresh()->getAttributes(),
+    ])->toEqual($before);
+
+    $this->getJson(
+        saasWalletTenantUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.reserved_cents', '4998')
+        ->assertJsonPath('data.available_cents', '0')
+        ->assertJsonPath('data.consumed_cents', '0');
+
+    expect($c->payments()->count())->toBe(0);
+
+    Http::assertSentCount(1);
+});
+
+test('mixed persistent status exposes unstarted preparation and wallet restores available funds after cancellation', function () {
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    $body = saasCreditApiBody(
+        mixedApiQuote($this, $s)
+    );
+
+    $this->mock(
+        BillingService::class,
+        function ($mock) {
+
+            $mock->shouldReceive(
+                'createPartialCreditPayment'
+            )->once()->andThrow(
+                ValidationException::withMessages([
+                    'payment' => 'TEST-STATUS-PREPARED',
+                ])
+            );
+        }
+    );
+
+    $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertUnprocessable();
+
+    $this->getJson(
+        mixedPersistentStatusUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.operation.status', 'prepared')
+        ->assertJsonPath('data.operation.reference', null)
+        ->assertJsonPath('data.operation.credit_cents', 4998);
+
+    $this->getJson(
+        saasWalletTenantUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.reserved_cents', '4998')
+        ->assertJsonPath('data.available_cents', '0');
+
+    $this->postJson(
+        mixedApiUrl('cancelar'),
+        $body
+    )->assertOk()
+        ->assertJsonPath('data.status', 'closed');
+
+    $this->getJson(
+        mixedPersistentStatusUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.operation', null);
+
+    $this->getJson(
+        saasWalletTenantUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.total_granted_cents', '4998')
+        ->assertJsonPath('data.reserved_cents', '0')
+        ->assertJsonPath('data.consumed_cents', '0')
+        ->assertJsonPath('data.available_cents', '4998');
+
+    $this->assertDatabaseHas(
+        'saas_credit_allocations',
+        ['state' => 'released', 'amount_cents' => 4998]
+    );
+
+    Http::assertNothingSent();
+});
+
+test('mixed persistent status hides references with changed terms or expired validity', function () {
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    $body = saasCreditApiBody(
+        mixedApiQuote($this, $s)
+    );
+
+    mixedApiFake();
+
+    $r = $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertOk()->json('data');
+
+    $s->update([
+        'price_amount' => '79.98',
+    ]);
+
+    $this->getJson(
+        mixedPersistentStatusUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.operation.status', 'reference_review')
+        ->assertJsonPath('data.operation.reference', null)
+        ->assertJsonPath('data.operation.entity', null);
+
+    $s->update([
+        'price_amount' => '69.98',
+    ]);
+
+    $this->travel(9)->days();
+
+    $this->getJson(
+        mixedPersistentStatusUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.operation.status', 'reference_expired')
+        ->assertJsonPath('data.operation.payment_id', $r['payment_id'])
+        ->assertJsonPath('data.operation.reference', null)
+        ->assertJsonPath('data.operation.entity', null);
+
+    expect(
+        $wallet->balance($s->tenant_id)['reserved_cents']
+    )->toBe(4998);
+
+    expect(BillingCharge::count())->toBe(2);
+    expect(BillingPayment::count())->toBe(2);
+
+    Http::assertSentCount(1);
+});
+
+test('commercial wallet exposes identical ledger balances to authorized tenant and superadmin while disabled wallet does not disclose totals', function () {
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    $tenantData = $this->getJson(
+        saasWalletTenantUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.total_granted_cents', '4998')
+        ->assertJsonPath('data.available_cents', '4998')
+        ->assertJsonPath('data.reserved_cents', '0')
+        ->assertJsonPath('data.consumed_cents', '0')
+        ->assertJsonPath('data.spending_enabled', true)
+        ->assertJsonPath('data.partial_enabled', true)
+        ->json('data');
+
+    $this->getJson(
+        saasWalletAdminUrl($s->tenant_id)
+    )->assertForbidden();
+
+    // Start a fresh authenticated browser session.
+    // Do not reuse the tenant manager's Sanctum guard.
+
+    session()->invalidate();
+    session()->regenerateToken();
+
+    app('auth')->forgetGuards();
+    app('auth')->shouldUse('web');
+
+    $admin = advanceRecoveryAdmin($this);
+
+    $this->actingAs($admin, 'web');
+
+    $webGuard = auth('web');
+
+    $this->withHeaders(
+        saasWalletHeaders()
+    )->withSession([
+        $webGuard->getName() =>
+            $admin->getAuthIdentifier(),
+    ]);
+
+    $this->assertAuthenticatedAs(
+        $admin,
+        'web'
+    );
+
+    expect($admin->isSuperAdmin())
+        ->toBeTrue();
+
+    $adminData = $this->getJson(
+        saasWalletAdminUrl($s->tenant_id)
+    )->assertOk()->json('data');
+
+    $this->assertAuthenticatedAs(
+        $admin,
+        'sanctum'
+    );
+
+    foreach ([
+        'total_granted_cents',
+        'reserved_cents',
+        'consumed_cents',
+        'available_cents',
+        'spending_enabled',
+        'partial_enabled',
+    ] as $field) {
+
+        expect($adminData[$field])
+            ->toBe($tenantData[$field]);
+    }
+
+    config()->set('billing.credits.enabled', false);
+
+    $this->getJson(
+        saasWalletAdminUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.enabled', false)
+        ->assertJsonPath('data.total_granted_cents', null)
+        ->assertJsonPath('data.reserved_cents', null)
+        ->assertJsonPath('data.consumed_cents', null)
+        ->assertJsonPath('data.available_cents', null)
+        ->assertJsonPath('data.spending_enabled', false)
+        ->assertJsonPath('data.partial_enabled', false)
+        ->assertJsonPath('data.items', []);
+
+    $this->assertDatabaseCount(
+        'saas_credit_allocations',
+        0
+    );
+
+    Http::assertNothingSent();
+});
+
+
+test('conventional renewal status identifies mixed charges without disclosing residual references', function () {
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    $body = saasCreditApiBody(
+        mixedApiQuote($this, $s)
+    );
+
+    mixedApiFake();
+
+    $r = $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertOk()->json('data');
+
+    $p = BillingPayment::findOrFail(
+        $r['payment_id']
+    );
+
+    $before = [
+        $p->getAttributes(),
+        $p->charge->getAttributes(),
+        $s->refresh()->getAttributes(),
+    ];
+
+    $this->getJson('/api/saas/renovacao')
+        ->assertOk()
+        ->assertJsonPath(
+            'data.charge.partial_credit',
+            true
+        )
+        ->assertJsonPath(
+            'data.charge.number',
+            $p->provider_reference
+        )
+        ->assertJsonPath(
+            'data.charge.total',
+            '69.98'
+        )
+        ->assertJsonPath(
+            'data.charge.payment',
+            null
+        );
+
+    $this->getJson(
+        mixedPersistentStatusUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath(
+            'data.operation.reference',
+            '987654321'
+        )
+        ->assertJsonPath(
+            'data.operation.external_cents',
+            2000
+        )
+        ->assertJsonPath(
+            'data.operation.credit_cents',
+            4998
+        );
+
+    expect([
+        $p->refresh()->getAttributes(),
+        $p->charge()->firstOrFail()->getAttributes(),
+        $s->refresh()->getAttributes(),
+    ])->toEqual($before);
+
+    expect(
+        $wallet->balance($s->tenant_id)['reserved_cents']
+    )->toBe(4998);
+
+    Http::assertSentCount(1);
+});
+
+
+function mixedQueueUrl(array $parameters = []): string
+{
+    $url = '/api/backoffice/faturacao/pagamentos-tardios/mistos-pendentes';
+
+    return $parameters
+        ? $url.'?'.http_build_query($parameters)
+        : $url;
+}
+
+function mixedQueueCancelUrl(BillingCharge $c): string
+{
+    return '/api/backoffice/faturacao/pagamentos-tardios/mistos/'.
+        $c->id.'/cancelar-preparacao';
+}
+
+function mixedQueueAdminSession($test)
+{
+    session()->invalidate();
+    session()->regenerateToken();
+
+    app('auth')->forgetGuards();
+    app('auth')->shouldUse('web');
+
+    $admin = advanceRecoveryAdmin($test);
+
+    $test->actingAs($admin, 'web');
+
+    $guard = auth('web');
+
+    $test->withHeaders(
+        saasWalletHeaders()
+    )->withSession([
+        $guard->getName() => $admin->getAuthIdentifier(),
+    ]);
+
+    $test->assertAuthenticatedAs($admin, 'web');
+
+    expect($admin->isSuperAdmin())->toBeTrue();
+
+    return $admin;
+}
+
+test('mixed administration queue requires superadmin and rejects manipulated filters', function () {
+
+    $this->getJson(
+        mixedQueueUrl()
+    )->assertUnauthorized();
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    $this->getJson(
+        mixedQueueUrl()
+    )->assertForbidden();
+
+    mixedQueueAdminSession($this);
+
+    $this->getJson(
+        mixedQueueUrl()
+    )->assertOk()
+        ->assertJsonPath('data', [])
+        ->assertJsonPath('meta.total', 0);
+
+    $this->getJson(
+        mixedQueueUrl(['page' => 0])
+    )->assertUnprocessable();
+
+    $this->getJson(
+        mixedQueueUrl(['amount' => '0.01'])
+    )->assertUnprocessable();
+
+    $this->assertDatabaseCount(
+        'saas_credit_allocations',
+        0
+    );
+
+    Http::assertNothingSent();
+});
+
+test('superadmin can close an unstarted mixed preparation with recorded authorship and exact reservation release', function () {
+
+    [$s, $original, $wallet, $manager] =
+        mixedApiFixture($this);
+
+    $c = app(
+        \App\Services\SaasRenewalService::class
+    )->preparePartialCreditRenewal(
+        $s->tenant_id,
+        (string) \Illuminate\Support\Str::uuid()
+    );
+
+    $body = [
+        'confirmation' => $c->number,
+        'notes' => 'Pedido administrativo de encerramento da preparação não iniciada.',
+    ];
+
+    $this->postJson(
+        mixedQueueCancelUrl($c),
+        $body
+    )->assertForbidden();
+
+    $admin = mixedQueueAdminSession($this);
+
+    $this->getJson(
+        mixedQueueUrl()
+    )->assertOk()
+        ->assertJsonPath('meta.total', 1)
+        ->assertJsonPath('data.0.id', $c->id)
+        ->assertJsonPath('data.0.status', 'prepared')
+        ->assertJsonPath('data.0.action', 'cancel_prepared')
+        ->assertJsonPath('data.0.total_cents', 6998)
+        ->assertJsonPath('data.0.credit_cents', 4998)
+        ->assertJsonPath('data.0.external_cents', 2000)
+        ->assertJsonMissingPath('data.0.metadata')
+        ->assertJsonMissingPath('data.0.quote_key');
+
+    $this->postJson(
+        mixedQueueCancelUrl($c),
+        array_replace($body, [
+            'confirmation' => 'OTHER-CHARGE',
+        ])
+    )->assertUnprocessable();
+
+    $this->postJson(
+        mixedQueueCancelUrl($c),
+        $body + ['amount' => '0.01']
+    )->assertUnprocessable();
+
+    expect($wallet->balance($s->tenant_id)['reserved_cents'])
+        ->toBe(4998);
+
+    $before = $s->refresh()->getAttributes();
+
+    $this->postJson(
+        mixedQueueCancelUrl($c),
+        $body
+    )->assertOk()
+        ->assertJsonPath('data.charge_id', $c->id)
+        ->assertJsonPath('data.status', 'canceled')
+        ->assertJsonPath('data.released_cents', 4998);
+
+    expect($c->refresh()->status)->toBe('canceled');
+
+    expect(data_get(
+        $c->metadata,
+        'credit_closure.kind'
+    ))->toBe('never_started');
+
+    expect(data_get(
+        $c->metadata,
+        'credit_closure.closed_by_user_id'
+    ))->toBe($admin->id);
+
+    expect(data_get(
+        $c->metadata,
+        'credit_closure.notes'
+    ))->toBe($body['notes']);
+
+    expect($wallet->balance($s->tenant_id))->toBe([
+        'granted_cents' => 4998,
+        'reserved_cents' => 0,
+        'consumed_cents' => 0,
+        'available_cents' => 4998,
+    ]);
+
+    $this->postJson(
+        mixedQueueCancelUrl($c),
+        $body
+    )->assertUnprocessable();
+
+    $this->getJson(
+        mixedQueueUrl()
+    )->assertOk()
+        ->assertJsonPath('meta.total', 0);
+
+    expect($s->refresh()->getAttributes())->toEqual($before);
+    expect($c->payments()->count())->toBe(0);
+
+    $this->assertDatabaseHas(
+        'saas_credit_allocations',
+        [
+            'billing_charge_id' => $c->id,
+            'state' => 'released',
+            'amount_cents' => 4998,
+        ]
+    );
+
+    Http::assertNothingSent();
+});
+
+test('mixed administration queue identifies uncertain emission and refuses administrative preparation cancellation', function () {
+
+    [$s, $original, $wallet, $c, $row] =
+        saasMissingMixedFixture($this);
+
+    mixedQueueAdminSession($this);
+
+    saasMixedReadFake([]);
+
+    $before = $c->refresh()->getAttributes();
+
+    $this->getJson(
+        mixedQueueUrl()
+    )->assertOk()
+        ->assertJsonPath('meta.total', 1)
+        ->assertJsonPath('data.0.id', $c->id)
+        ->assertJsonPath('data.0.status', 'issuance_uncertain')
+        ->assertJsonPath('data.0.action', 'recover_missing')
+        ->assertJsonPath('data.0.credit_cents', 4998);
+
+    $this->postJson(
+        mixedQueueCancelUrl($c),
+        [
+            'confirmation' => $c->number,
+            'notes' => 'Tentativa administrativa de cancelamento incompatível.',
+        ]
+    )->assertUnprocessable();
+
+    expect($c->refresh()->getAttributes())->toEqual($before);
+
+    expect(
+        $wallet->balance($s->tenant_id)['reserved_cents']
+    )->toBe(4998);
+
+    expect($c->payments()->count())->toBe(0);
+
+    Http::assertNothingSent();
+});
+
+test('mixed administration queue distinguishes valid expired and inconsistent references without changing financial records', function () {
+
+    [$s, $original, $wallet, $c, $p] =
+        saasMixedSettlementFixture($this);
+
+    mixedQueueAdminSession($this);
+
+    saasMixedReadFake([]);
+
+    $this->getJson(
+        mixedQueueUrl()
+    )->assertOk()
+        ->assertJsonPath('data.0.id', $c->id)
+        ->assertJsonPath('data.0.status', 'reference_ready')
+        ->assertJsonPath('data.0.action', null)
+        ->assertJsonPath('data.0.external_cents', 2000)
+        ->assertJsonMissingPath('data.0.reference')
+        ->assertJsonMissingPath('data.0.entity')
+        ->assertJsonMissingPath('data.0.metadata');
+
+    $this->travel(9)->days();
+
+    $before = [
+        $c->refresh()->getAttributes(),
+        $p->refresh()->getAttributes(),
+        $s->refresh()->getAttributes(),
+    ];
+
+    $this->getJson(
+        mixedQueueUrl()
+    )->assertOk()
+        ->assertJsonPath('data.0.status', 'reference_expired')
+        ->assertJsonPath('data.0.action', 'close_issued');
+
+    expect([
+        $c->refresh()->getAttributes(),
+        $p->refresh()->getAttributes(),
+        $s->refresh()->getAttributes(),
+    ])->toEqual($before);
+
+    // Deliberately corrupt the financial composition
+    // exclusively inside the isolated test.
+
+    $meta = $c->metadata;
+
+    $meta['credit_settlement']['external_cents'] = 1;
+
+    $c->metadata = $meta;
+    $c->save();
+
+    $this->getJson(
+        mixedQueueUrl()
+    )->assertOk()
+        ->assertJsonPath('data.0.status', 'review')
+        ->assertJsonPath('data.0.action', null)
+        ->assertJsonPath('data.0.total_cents', null)
+        ->assertJsonPath('data.0.credit_cents', null)
+        ->assertJsonPath('data.0.external_cents', null);
+
+    $this->assertDatabaseHas(
+        'saas_credit_allocations',
+        [
+            'billing_charge_id' => $c->id,
+            'state' => 'reserved',
+            'amount_cents' => 4998,
+        ]
+    );
+
+    expect($p->refresh()->status)->toBe('pending');
+    expect($c->refresh()->status)->toBe('pending');
+
+    Http::assertNothingSent();
+});
+
+
+function walletMovementsUrl(string $tenant): string
+{
+    return saasWalletTenantUrl(
+        $tenant,
+        ['view' => 'movements']
+    );
+}
+
+test('wallet movement history preserves reservation and release without double counting', function () {
+    [$s, $original, $wallet, $manager] = mixedApiFixture($this);
+
+    $service = app(\App\Services\SaasRenewalService::class);
+    $id = (string) \Illuminate\Support\Str::uuid();
+
+    $c = $service->preparePartialCreditRenewal($s->tenant_id, $id);
+
+    $url = walletMovementsUrl($s->tenant_id);
+    $before = $wallet->balance($s->tenant_id);
+
+    $items = $this->getJson($url)->assertOk()
+        ->assertJsonPath('data.view', 'movements')
+        ->assertJsonPath('data.total', 2)
+        ->assertJsonPath('data.reserved_cents', '4998')
+        ->assertJsonPath('data.available_cents', '0')
+        ->json('data.items');
+
+    expect(array_column($items, 'kind'))
+        ->toBe(['reserve', 'grant']);
+
+    expect($items[0]['charge_number'])->toBe($c->number);
+
+    expect($items[0]['origin_charge_number'])
+        ->toBe($items[1]['charge_number']);
+
+    expect($wallet->balance($s->tenant_id))->toBe($before);
+
+    $service->cancelPreparedPartialCreditRenewal($s->tenant_id, $id);
+
+    $after = $this->getJson($url)->assertOk()
+        ->assertJsonPath('data.total', 3)
+        ->assertJsonPath('data.available_cents', '4998')
+        ->assertJsonPath('data.reserved_cents', '0')
+        ->assertJsonPath('data.consumed_cents', '0')
+        ->json('data.items');
+
+    expect(array_column($after, 'kind'))
+        ->toBe(['release', 'reserve', 'grant']);
+
+    expect($after[1])->toBe($items[0]);
+    expect($after[0]['amount_cents'])->toBe('4998');
+    expect($after[0]['id'])->not->toBe($after[1]['id']);
+
+    $this->getJson(saasWalletTenantUrl($s->tenant_id))->assertOk()
+        ->assertJsonPath('data.total', 1)
+        ->assertJsonPath('data.items.0.kind', 'grant');
+
+    Http::assertNothingSent();
+});
+
+test('wallet movement history records actual mixed consumption with no additional available debit', function () {
+    [$s, $original, $wallet, $manager] = mixedApiFixture($this);
+
+    $body = saasCreditApiBody(mixedApiQuote($this, $s));
+
+    mixedApiFake();
+
+    $r = $this->postJson(
+        mixedApiUrl('confirmar'),
+        $body
+    )->assertOk()->json('data');
+
+    $p = BillingPayment::findOrFail($r['payment_id']);
+
+    $this->get(saasMixedCallbackUrl($p))->assertOk();
+
+    config()->set('billing.credits.spending_enabled', false);
+
+    $items = $this->getJson(
+        walletMovementsUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.total', 3)
+        ->assertJsonPath('data.available_cents', '0')
+        ->assertJsonPath('data.reserved_cents', '0')
+        ->assertJsonPath('data.consumed_cents', '4998')
+        ->assertJsonMissingPath('data.items.0.metadata')
+        ->assertJsonMissingPath('data.items.0.evidence')
+        ->json('data.items');
+
+    expect(array_column($items, 'kind'))
+        ->toBe(['consume', 'reserve', 'grant']);
+
+    expect($items[0]['amount_cents'])->toBe('4998');
+
+    expect($items[0]['charge_number'])
+        ->toBe($p->provider_reference);
+
+    expect($items[0]['origin_charge_number'])
+        ->toBe($items[2]['charge_number']);
+
+    $this->get(saasMixedCallbackUrl($p))->assertOk();
+
+    expect(
+        $this->getJson(
+            walletMovementsUrl($s->tenant_id)
+        )->assertOk()->json('data.items')
+    )->toBe($items);
+
+    Http::assertSentCount(1);
+});
+
+test('wallet movement pagination is stable and superadmin sees the same permitted history', function () {
+    [$s, $original, $wallet, $manager] = mixedApiFixture($this);
+
+    $service = app(\App\Services\SaasRenewalService::class);
+
+    foreach (range(1, 5) as $i) {
+        $id = (string) \Illuminate\Support\Str::uuid();
+
+        $service->preparePartialCreditRenewal($s->tenant_id, $id);
+        $service->cancelPreparedPartialCreditRenewal($s->tenant_id, $id);
+    }
+
+    $first = $this->getJson(
+        walletMovementsUrl($s->tenant_id)
+    )->assertOk()
+        ->assertJsonPath('data.total', 11)
+        ->assertJsonPath('data.last_page', 2)
+        ->assertJsonPath('data.available_cents', '4998')
+        ->json('data');
+
+    $second = $this->getJson(
+        walletMovementsUrl($s->tenant_id).'&page=2'
+    )->assertOk()->json('data');
+
+    expect(count($first['items']))->toBe(10);
+    expect(count($second['items']))->toBe(1);
+
+    $ids = array_column(
+        array_merge($first['items'], $second['items']),
+        'id'
+    );
+
+    expect(count(array_unique($ids)))->toBe(11);
+    expect($second['available_cents'])->toBe('4998');
+
+    $adminUrl = saasWalletAdminUrl($s->tenant_id).'?view=movements';
+
+    $this->getJson($adminUrl)->assertForbidden();
+
+    mixedQueueAdminSession($this);
+
+    expect(
+        $this->getJson($adminUrl)->assertOk()->json('data')
+    )->toBe($first);
+
+    Http::assertNothingSent();
+});
+
+test('wallet movement view requires authorized scope and remains hidden when disabled', function () {
+    $this->getJson(
+        walletMovementsUrl((string) \Illuminate\Support\Str::uuid())
+    )->assertUnauthorized();
+
+    [$s, $original, $wallet, $manager] = mixedApiFixture($this);
+
+    $this->getJson(
+        saasWalletTenantUrl($s->tenant_id, ['view' => 'invalid'])
+    )->assertUnprocessable();
+
+    $this->getJson(
+        walletMovementsUrl((string) \Illuminate\Support\Str::uuid())
+    )->assertStatus(409);
+
+    $this->getJson(
+        walletMovementsUrl($s->tenant_id).'&amount=1'
+    )->assertUnprocessable();
+
+    config()->set('billing.credits.enabled', false);
+
+    $this->getJson(
+        walletMovementsUrl($s->tenant_id).'&page=2'
+    )->assertOk()
+        ->assertJsonPath('data.enabled', false)
+        ->assertJsonPath('data.view', 'movements')
+        ->assertJsonPath('data.items', [])
+        ->assertJsonPath('data.total_granted_cents', null);
+
+    \App\Models\UserRole::query()
+        ->where('user_id', $manager->id)
+        ->delete();
+
+    $this->getJson(
+        walletMovementsUrl($s->tenant_id)
+    )->assertForbidden();
+
+    Http::assertNothingSent();
+});
+
+
+function refundActionUrl(BillingPayment $p): string
+{
+    return '/api/backoffice/faturacao/pagamentos-tardios/'
+        .$p->id.'/acao';
+}
+
+function refundRequestBody(BillingCharge $c): array
+{
+    return [
+        'action' => 'request_refund',
+        'confirmation' => $c->number,
+        'notes' =>
+            'Pedido de devolução integral do montante monetário recebido.',
+    ];
+}
+
+function refundConfirmBody(BillingCharge $c, array $refund): array
+{
+    return [
+        'action' => 'confirm_refund',
+        'confirmation' => $c->number,
+        'notes' =>
+            'Comprovativo de devolução conferido administrativamente.',
+
+        'refund_request_id' => $refund['id'],
+        'refund_amount_cents' => $refund['amount_cents'],
+        'external_reference' => 'BANK-REFUND-TEST-001',
+
+        'refund_date' => now()
+            ->setTimezone('Europe/Lisbon')
+            ->toDateString(),
+
+        'refund_executed' => true,
+    ];
+}
+
+function refundReadFake(array $rows): void
+{
+    Http::fake([
+        config('billing.providers.ifthenpay.reconciliation_url') =>
+            Http::response([
+                'status' => 200,
+                'payments' => $rows,
+            ]),
+    ]);
+}
+
+test('documented refund separates request from external execution and blocks competing resolutions', function () {
+
+    [$s, $p, $c, $admin, $row] =
+        saasCreditReviewFixture($this);
+
+    config()->set('billing.credits.enabled', true);
+
+    $before = $s->refresh()->getAttributes();
+    $chargeBefore = $c->getAttributes();
+    $refundUrl = refundActionUrl($p);
+
+    refundReadFake([$row]);
+
+    $request = refundRequestBody($c);
+
+    $refund = $this->postJson($refundUrl, $request)
+        ->assertOk()
+        ->assertJsonPath('data.review.state', 'refund_requested')
+        ->assertJsonPath('data.review.refund_request.amount_cents', 4998)
+        ->assertJsonPath(
+            'data.review.refund_request.requested_by_user_id',
+            $admin->id
+        )
+        ->assertJsonPath('data.credit_grant_eligible', false)
+        ->assertJsonMissingPath('data.review.resolution')
+        ->json('data.review.refund_request');
+
+    $this->postJson($refundUrl, $request)
+        ->assertUnprocessable();
+
+    $this->postJson(
+        saasCreditGrantUrl($p),
+        saasCreditGrantBody()
+    )->assertUnprocessable();
+
+    $this->postJson($refundUrl, [
+        'action' => 'record_resolution',
+        'notes' =>
+            'Tentativa de regularização alternativa indevida.',
+        'resolution_type' => 'external_credit_declared',
+        'external_reference' => 'OTHER-REF',
+    ])->assertUnprocessable();
+
+    $body = refundConfirmBody($c, $refund);
+
+    $this->postJson(
+        $refundUrl,
+        array_replace($body, ['refund_amount_cents' => 4999])
+    )->assertUnprocessable();
+
+    $this->postJson(
+        $refundUrl,
+        array_replace($body, ['refund_executed' => false])
+    )->assertUnprocessable();
+
+    $this->postJson(
+        $refundUrl,
+        array_replace($body, [
+            'refund_date' => now()->addDay()->toDateString(),
+        ])
+    )->assertUnprocessable();
+
+    $this->postJson($refundUrl, $body)
+        ->assertOk()
+        ->assertJsonPath('data.review.state', 'resolution_recorded')
+        ->assertJsonPath(
+            'data.review.resolution.type',
+            'external_refund_execution_declared'
+        )
+        ->assertJsonPath(
+            'data.review.resolution.amount_cents',
+            4998
+        )
+        ->assertJsonPath(
+            'data.review.resolution.recorded_by_user_id',
+            $admin->id
+        )
+        ->assertJsonPath(
+            'data.review.resolution.provider_refund_verified',
+            false
+        );
+
+    $after = $p->refresh()->getAttributes();
+
+    $this->postJson($refundUrl, $body)
+        ->assertUnprocessable();
+
+    expect($p->refresh()->getAttributes())->toEqual($after);
+    expect($p->status)->toBe('expired');
+    expect($p->paid_at)->toBeNull();
+
+    expect($c->refresh()->getAttributes())
+        ->toEqual($chargeBefore);
+
+    expect($s->refresh()->getAttributes())
+        ->toEqual($before);
+
+    expect(
+        data_get($p->metadata, 'late_payment_review.events')
+    )->toHaveCount(3);
+
+    $this->assertDatabaseCount('saas_credit_grants', 0);
+
+    Http::assertSentCount(1);
+});
+
+test('documented refund rejects ambiguous receipt and manipulated request without changing review', function () {
+
+    [$s, $p, $c, $admin, $row] =
+        saasCreditReviewFixture($this);
+
+    $before = $p->getAttributes();
+
+    Http::fake([
+        config('billing.providers.ifthenpay.reconciliation_url') =>
+            Http::sequence()
+                ->push([
+                    'status' => 200,
+                    'payments' => [
+                        array_replace($row, ['amount' => '0.01']),
+                    ],
+                ])
+                ->push([
+                    'status' => 200,
+                    'payments' => [$row, $row],
+                ])
+                ->push([
+                    'status' => 200,
+                    'payments' => [
+                        array_replace($row, [
+                            'subEntity' => 'OTHER-ACCOUNT',
+                        ]),
+                    ],
+                ]),
+    ]);
+
+    $url = refundActionUrl($p);
+    $body = refundRequestBody($c);
+
+    $this->postJson(
+        $url,
+        $body + ['amount' => '0.01']
+    )->assertUnprocessable();
+
+    $this->postJson(
+        $url,
+        array_replace($body, ['confirmation' => 'OTHER-CHARGE'])
+    )->assertUnprocessable();
+
+    foreach (range(1, 3) as $i) {
+        $this->postJson($url, $body)
+            ->assertUnprocessable();
+    }
+
+    $this->postJson(
+        $url,
+        refundConfirmBody($c, [
+            'id' => (string) \Illuminate\Support\Str::uuid(),
+            'amount_cents' => 4998,
+        ])
+    )->assertUnprocessable();
+
+    expect($p->refresh()->getAttributes())
+        ->toEqual($before);
+
+    Http::assertSentCount(3);
+});
+
+test('documented refund refuses an already granted commercial credit even if review metadata is inconsistent', function () {
+
+    [$s, $p, $c, $admin, $row] =
+        saasCreditReviewFixture($this);
+
+    config()->set('billing.credits.enabled', true);
+
+    refundReadFake([$row]);
+
+    $this->postJson(
+        saasCreditGrantUrl($p),
+        saasCreditGrantBody()
+    )->assertCreated();
+
+    $this->postJson(
+        refundActionUrl($p),
+        refundRequestBody($c)
+    )->assertUnprocessable();
+
+    // Simulate inconsistent review metadata.
+    // The persistent grant must still prevent a refund.
+
+    $p->refresh();
+
+    $meta = $p->metadata;
+
+    $meta['late_payment_review']['state'] = 'under_review';
+
+    unset($meta['late_payment_review']['resolution']);
+
+    $p->update(['metadata' => $meta]);
+
+    $before = $p->getAttributes();
+
+    $this->postJson(
+        refundActionUrl($p),
+        refundRequestBody($c)
+    )->assertUnprocessable();
+
+    expect($p->refresh()->getAttributes())
+        ->toEqual($before);
+
+    $this->assertDatabaseCount('saas_credit_grants', 1);
+
+    Http::assertSentCount(1);
+});
+
+test('documented refund of late mixed payment is limited to monetary residual and preserves released wallet', function () {
+
+    [$s, $original, $wallet, $c, $p] =
+        saasMixedSettlementFixture($this);
+
+    advanceRecoveryAdmin($this);
+
+    $this->travel(9)->days();
+
+    saasMixedReadFake([]);
+
+    $this->postJson(
+        saasMixedCloseUrl($c),
+        saasMixedCloseBody($c)
+    )->assertOk();
+
+    $p->refresh();
+
+    $this->get(saasMixedCallbackUrl($p))
+        ->assertOk();
+
+    saasMixedReadFake([saasMixedReadRow($p)]);
+
+    expect(
+        app(
+            \App\Services\Billing\IfthenpayLatePaymentService::class
+        )->reconcile()['verified']
+    )->toBe(1);
+
+    $url = refundActionUrl($p);
+
+    $this->postJson($url, [
+        'action' => 'start_review',
+        'notes' =>
+            'Pagamento residual confirmado para regularização externa.',
+    ])->assertOk();
+
+    $balance = $wallet->balance($s->tenant_id);
+    $before = $s->refresh()->getAttributes();
+    $chargeBefore = $c->refresh()->getAttributes();
+
+    $allocations =
+        \Illuminate\Support\Facades\DB::table(
+            'saas_credit_allocations'
+        )->get()->toArray();
+
+    saasMixedReadFake([saasMixedReadRow($p)]);
+
+    $refund = $this->postJson(
+        $url,
+        refundRequestBody($c)
+    )->assertOk()
+        ->assertJsonPath(
+            'data.review.refund_request.amount_cents',
+            2000
+        )
+        ->json('data.review.refund_request');
+
+    $body = refundConfirmBody($c, $refund);
+
+    $this->postJson(
+        $url,
+        array_replace($body, ['refund_amount_cents' => 6998])
+    )->assertUnprocessable();
+
+    $this->postJson($url, $body)
+        ->assertOk()
+        ->assertJsonPath(
+            'data.review.resolution.amount_cents',
+            2000
+        );
+
+    $after = $p->refresh()->getAttributes();
+
+    // Replayed callback must not reopen the refund.
+
+    $this->get(saasMixedCallbackUrl($p))
+        ->assertOk();
+
+    expect($p->refresh()->getAttributes())
+        ->toEqual($after);
+
+    expect($wallet->balance($s->tenant_id))
+        ->toBe($balance);
+
+    expect($s->refresh()->getAttributes())
+        ->toEqual($before);
+
+    expect($c->refresh()->getAttributes())
+        ->toEqual($chargeBefore);
+
+    expect(
+        \Illuminate\Support\Facades\DB::table(
+            'saas_credit_allocations'
+        )->get()->toArray()
+    )->toEqual($allocations);
+
+    Http::assertSentCount(1);
+});
+
+
+test('refund queue filters pending requests and retains declared execution in administrative history', function () {
+    [$s, $p, $c, $admin, $row] =
+        saasCreditReviewFixture($this);
+
+    $base = '/api/backoffice/faturacao/pagamentos-tardios';
+    $pending = $base.'?state=refund_requested';
+
+    refundReadFake([$row]);
+
+    $this->getJson($pending)
+        ->assertOk()
+        ->assertJsonPath('meta.total', 0);
+
+    $refund = $this->postJson(
+        refundActionUrl($p),
+        refundRequestBody($c)
+    )->assertOk()->json('data.review.refund_request');
+
+    $this->getJson($pending)
+        ->assertOk()
+        ->assertJsonPath('meta.total', 1)
+        ->assertJsonPath('data.0.id', $p->id)
+        ->assertJsonPath(
+            'data.0.review.refund_request.id',
+            $refund['id']
+        )
+        ->assertJsonPath(
+            'data.0.credit_grant_eligible',
+            false
+        );
+
+    $this->getJson($base.'/'.$p->id)
+        ->assertOk()
+        ->assertJsonPath(
+            'data.review.refund_request.identity.charge_id',
+            $c->id
+        )
+        ->assertJsonMissingPath('data.review.resolution');
+
+    $this->postJson(
+        refundActionUrl($p),
+        refundConfirmBody($c, $refund)
+    )->assertOk();
+
+    $this->getJson($pending)
+        ->assertOk()
+        ->assertJsonPath('meta.total', 0);
+
+    $this->getJson($base.'?state=resolution_recorded')
+        ->assertOk()
+        ->assertJsonPath('meta.total', 1)
+        ->assertJsonPath(
+            'data.0.review.resolution.type',
+            'external_refund_execution_declared'
+        )
+        ->assertJsonPath(
+            'data.0.review.resolution.amount_cents',
+            4998
+        )
+        ->assertJsonPath(
+            'data.0.review.resolution.provider_refund_verified',
+            false
+        );
+
+    $this->getJson($base.'/'.$p->id)
+        ->assertOk()
+        ->assertJsonPath(
+            'data.review.refund_request.id',
+            $refund['id']
+        )
+        ->assertJsonPath(
+            'data.review.resolution.recorded_by_user_id',
+            $admin->id
+        );
+
+    Http::assertSentCount(1);
+});
+
+test('refund history retains legacy declarations without treating them as verified executions and rejects tenant access', function () {
+    [$s, $p, $c, $admin, $row] =
+        saasCreditReviewFixture($this);
+
+    $base = '/api/backoffice/faturacao/pagamentos-tardios';
+    $url = refundActionUrl($p);
+
+    $legacy = [
+        'action' => 'record_resolution',
+        'notes' =>
+            'Declaração histórica de regularização externa.',
+        'resolution_type' => 'external_refund_declared',
+        'external_reference' => 'LEGACY-REFUND-01',
+    ];
+
+    $original = $p->refresh()->getAttributes();
+
+    // The historical endpoint is no longer allowed
+    // to register a new refund declaration.
+
+    $this->postJson($url, $legacy)
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('resolution_type');
+
+    expect($p->refresh()->getAttributes())
+        ->toEqual($original);
+
+    // Reconstruct a pre-existing historical record.
+
+    $meta = $p->metadata;
+    $review = $meta['late_payment_review'];
+
+    $review['state'] = 'resolution_recorded';
+
+    $review['resolution'] = [
+        'type' => 'external_refund_declared',
+        'external_reference' => 'LEGACY-REFUND-01',
+        'notes' => $legacy['notes'],
+        'recorded_at' => now()->toIso8601String(),
+        'recorded_by_user_id' => $admin->id,
+        'externally_declared' => true,
+    ];
+
+    $review['events'][] = [
+        'action' => 'record_resolution',
+        'from_state' => 'under_review',
+        'to_state' => 'resolution_recorded',
+        'resolution_type' => 'external_refund_declared',
+        'external_reference' => 'LEGACY-REFUND-01',
+        'at' => now()->toIso8601String(),
+        'by_user_id' => $admin->id,
+        'notes' => $legacy['notes'],
+    ];
+
+    $meta['late_payment_review'] = $review;
+
+    $p->update(['metadata' => $meta]);
+
+    $this->getJson($base.'/'.$p->id)
+        ->assertOk()
+        ->assertJsonPath(
+            'data.review.resolution.type',
+            'external_refund_declared'
+        )
+        ->assertJsonMissingPath(
+            'data.review.resolution.amount_cents'
+        )
+        ->assertJsonMissingPath(
+            'data.review.resolution.provider_refund_verified'
+        )
+        ->assertJsonMissingPath(
+            'data.review.refund_request'
+        );
+
+    $this->postJson(
+        $url,
+        refundRequestBody($c)
+    )->assertUnprocessable();
+
+    $before = $p->refresh()->getAttributes();
+
+    saasCreditApiManager($this, $s);
+
+    $this->getJson($base.'?state=refund_requested')
+        ->assertForbidden();
+
+    $this->getJson($base.'/'.$p->id)
+        ->assertForbidden();
+
+    $this->postJson(
+        $url,
+        refundRequestBody($c)
+    )->assertForbidden();
+
+    expect($p->refresh()->getAttributes())
+        ->toEqual($before);
+
+    Http::assertNothingSent();
+});
+
+
+function refundCancelBody(BillingCharge $c, array $refund): array
+{
+    return [
+        'action' => 'cancel_refund',
+        'confirmation' => $c->number,
+        'notes' =>
+            'Cancelamento documentado antes de iniciar qualquer devolução.',
+        'refund_request_id' => $refund['id'],
+        'no_transfer_started' => true,
+    ];
+}
+
+test('refund cancellation archives the request and rejects old confirmations after a fresh request', function () {
+    [$s, $p, $c, $admin, $row] =
+        saasCreditReviewFixture($this);
+
+    refundReadFake([$row]);
+
+    $before = $s->refresh()->getAttributes();
+    $chargeBefore = $c->refresh()->getAttributes();
+    $url = refundActionUrl($p);
+
+    $first = $this->postJson(
+        $url,
+        refundRequestBody($c)
+    )->assertOk()->json('data.review.refund_request');
+
+    expect(
+        \App\Support\BillingChargeSituation::describe(
+            $c->fresh()->load('payments')
+        )['payment_situation']
+    )->toBe('late_review');
+
+    $cancel = refundCancelBody($c, $first);
+
+    $this->postJson(
+        $url,
+        array_replace($cancel, [
+            'no_transfer_started' => false,
+        ])
+    )->assertUnprocessable();
+
+    $this->postJson(
+        $url,
+        array_replace($cancel, [
+            'refund_request_id' =>
+                (string) \Illuminate\Support\Str::uuid(),
+        ])
+    )->assertUnprocessable();
+
+    $this->postJson(
+        $url,
+        $cancel + ['refund_amount_cents' => 1]
+    )->assertUnprocessable();
+
+    $this->postJson($url, $cancel)
+        ->assertOk()
+        ->assertJsonPath('data.review.state', 'under_review')
+        ->assertJsonMissingPath('data.review.refund_request')
+        ->assertJsonMissingPath('data.review.resolution')
+        ->assertJsonPath(
+            'data.review.cancelled_refund_requests.0.id',
+            $first['id']
+        )
+        ->assertJsonPath(
+            'data.review.cancelled_refund_requests.0.cancellation.by_user_id',
+            $admin->id
+        )
+        ->assertJsonPath(
+            'data.review.cancelled_refund_requests.0.cancellation.no_transfer_started_declared',
+            true
+        );
+
+    $archived = data_get(
+        $p->refresh()->metadata,
+        'late_payment_review.cancelled_refund_requests.0'
+    );
+
+    expect(
+        \Illuminate\Support\Arr::except(
+            $archived,
+            ['cancellation']
+        )
+    )->toEqual($first);
+
+    $this->postJson($url, $cancel)
+        ->assertUnprocessable();
+
+    $second = $this->postJson(
+        $url,
+        refundRequestBody($c)
+    )->assertOk()->json('data.review.refund_request');
+
+    expect($second['id'])->not->toBe($first['id']);
+
+    $this->postJson(
+        $url,
+        refundConfirmBody($c, $first)
+    )->assertUnprocessable();
+
+    $this->postJson(
+        $url,
+        refundConfirmBody($c, $second)
+    )->assertOk();
+
+    expect(
+        data_get(
+            $p->refresh()->metadata,
+            'late_payment_review.cancelled_refund_requests.0'
+        )
+    )->toEqual($archived);
+
+    expect($s->refresh()->getAttributes())
+        ->toEqual($before);
+
+    expect($c->refresh()->getAttributes())
+        ->toEqual($chargeBefore);
+
+    expect($p->status)->toBe('expired');
+    expect($p->paid_at)->toBeNull();
+
+    $this->assertDatabaseCount('saas_credit_grants', 0);
+
+    Http::assertSentCount(2);
+});
+
+test('refund cancellation is restricted to administrators and restores credit eligibility only after attestation', function () {
+    [$s, $p, $c, $admin, $row] =
+        saasCreditReviewFixture($this);
+
+    config()->set('billing.credits.enabled', true);
+
+    refundReadFake([$row]);
+
+    $url = refundActionUrl($p);
+
+    $refund = $this->postJson(
+        $url,
+        refundRequestBody($c)
+    )->assertOk()->json('data.review.refund_request');
+
+    $this->postJson(
+        saasCreditGrantUrl($p),
+        saasCreditGrantBody()
+    )->assertUnprocessable();
+
+    $cancel = refundCancelBody($c, $refund);
+    $before = $p->refresh()->getAttributes();
+
+    saasCreditApiManager($this, $s);
+
+    $this->postJson($url, $cancel)
+        ->assertForbidden();
+
+    expect($p->refresh()->getAttributes())
+        ->toEqual($before);
+
+    mixedQueueAdminSession($this);
+
+    $this->postJson($url, $cancel)
+        ->assertOk()
+        ->assertJsonPath('data.credit_grant_eligible', true);
+
+    $this->postJson(
+        saasCreditGrantUrl($p),
+        saasCreditGrantBody()
+    )->assertCreated();
+
+    $this->postJson(
+        $url,
+        refundRequestBody($c)
+    )->assertUnprocessable();
+
+    $this->postJson($url, $cancel)
+        ->assertUnprocessable();
+
+    $this->assertDatabaseCount('saas_credit_grants', 1);
+
+    expect(
+        data_get(
+            $p->refresh()->metadata,
+            'late_payment_review.cancelled_refund_requests.0.id'
+        )
+    )->toBe($refund['id']);
+
+    Http::assertSentCount(2);
+});
+
+
+function secondRefundReceiptPayment(
+    BillingPayment $p,
+    BillingCharge $c
+): BillingPayment {
+    $suffix = substr(
+        str_replace(
+            '-',
+            '',
+            (string) \Illuminate\Support\Str::uuid()
+        ),
+        0,
+        16
+    );
+
+    $number = 'REFUND-TEST-'.$suffix;
+
+    $other = BillingCharge::create(
+        array_replace(
+            $c->only($c->getFillable()),
+            [
+                'number' => $number,
+                'idempotency_key' => 'refund-guard-test:'.$suffix,
+                'metadata' => [],
+            ]
+        )
+    );
+
+    return BillingPayment::create(
+        array_replace(
+            $p->only($p->getFillable()),
+            [
+                'billing_charge_id' => $other->id,
+                'external_id' => 'REFUND-TEST-'.$suffix,
+                'provider_reference' => $number,
+                'reference' => '987654321',
+                'metadata' => [],
+            ]
+        )
+    );
+}
+
+function refundReceiptGuardMetadata(
+    string $type,
+    string $reference
+): array {
+    return [
+        'late_payment_review' => [
+            'state' => 'resolution_recorded',
+            'resolution' => [
+                'type' => $type,
+                'external_reference' => $reference,
+            ],
+        ],
+    ];
+}
+
+test('refund reference unique database index rejects normalized duplicates on distinct payments', function () {
+    [$s, $p, $c, $admin, $row] =
+        saasCreditReviewFixture($this);
+
+    refundReadFake([$row]);
+
+    $url = refundActionUrl($p);
+
+    $refund = $this->postJson(
+        $url,
+        refundRequestBody($c)
+    )->assertOk()->json('data.review.refund_request');
+
+    $this->postJson(
+        $url,
+        refundConfirmBody($c, $refund)
+    )->assertOk();
+
+    $other = secondRefundReceiptPayment($p, $c);
+
+    $before = $other->refresh()->getAttributes();
+    $original = $p->refresh()->getAttributes();
+
+    expect($other->billing_charge_id)
+        ->not->toBe($p->billing_charge_id);
+
+    $kind = 'external_refund_execution_declared';
+
+    try {
+
+        // Bypass the application controller deliberately.
+        // The database itself must reject the duplicate.
+
+        \Illuminate\Support\Facades\DB::table(
+            'billing_payments'
+        )->where('id', $other->id)->update([
+            'metadata' => json_encode(
+                refundReceiptGuardMetadata(
+                    $kind,
+                    ' bank-refund-test-001 '
+                ),
+                JSON_THROW_ON_ERROR
+            ),
+        ]);
+
+        $this->fail(
+            'Duplicate refund receipt accepted by the database.'
+        );
+
+    } catch (\Illuminate\Database\UniqueConstraintViolationException $e) {
+
+        expect($e->getMessage())
+            ->toContain('bp_refund_receipt_uq');
+    }
+
+    expect($other->refresh()->getAttributes())
+        ->toEqual($before);
+
+    expect($p->refresh()->getAttributes())
+        ->toEqual($original);
+
+    $other->update([
+        'metadata' => refundReceiptGuardMetadata(
+            $kind,
+            'BANK-REFUND-TEST-002'
+        ),
+    ]);
+
+    expect(
+        data_get(
+            $other->refresh()->metadata,
+            'late_payment_review.resolution.external_reference'
+        )
+    )->toBe('BANK-REFUND-TEST-002');
+
+    expect(
+        array_key_exists(
+            'refund_reference_key',
+            $p->refresh()->toArray()
+        )
+    )->toBeFalse();
+
+    Http::assertSentCount(1);
+});
+
+test('refund confirmation rejects normalized historical and current receipts without rewriting either record', function () {
+    [$s, $p, $c, $admin, $row] =
+        saasCreditReviewFixture($this);
+
+    $other = secondRefundReceiptPayment($p, $c);
+
+    refundReadFake([$row]);
+
+    $url = refundActionUrl($p);
+
+    $refund = $this->postJson(
+        $url,
+        refundRequestBody($c)
+    )->assertOk()->json('data.review.refund_request');
+
+    $body = refundConfirmBody($c, $refund);
+
+    $before = $p->refresh()->getAttributes();
+
+    foreach ([
+        'external_refund_declared',
+        'external_refund_execution_declared',
+    ] as $kind) {
+
+        $other->update([
+            'metadata' => refundReceiptGuardMetadata(
+                $kind,
+                ' bank-refund-test-001 '
+            ),
+        ]);
+
+        $otherBefore = $other->refresh()->getAttributes();
+
+        $this->postJson($url, $body)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('refund');
+
+        expect($p->refresh()->getAttributes())
+            ->toEqual($before);
+
+        expect($other->refresh()->getAttributes())
+            ->toEqual($otherBefore);
+    }
+
+    $this->postJson(
+        $url,
+        array_replace($body, [
+            'external_reference' => 'bank-refund-test-003',
+        ])
+    )->assertOk()->assertJsonPath(
+        'data.review.resolution.external_reference',
+        'BANK-REFUND-TEST-003'
+    );
+
+    expect($other->refresh()->getAttributes())
+        ->toEqual($otherBefore);
+
+    Http::assertSentCount(1);
+});
+
+test('refund confirmation fails closed when sqlite reference index is missing and resumes after restoration', function () {
+
+    // This test removes the index temporarily.
+    // It must run only with SQLite transactional DDL.
+
+    if (
+        \Illuminate\Support\Facades\DB::connection()
+            ->getDriverName() !== 'sqlite'
+    ) {
+        $this->markTestSkipped(
+            'SQLite transactional DDL test.'
+        );
+    }
+
+    [$s, $p, $c, $admin, $row] =
+        saasCreditReviewFixture($this);
+
+    refundReadFake([$row]);
+
+    $url = refundActionUrl($p);
+
+    $refund = $this->postJson(
+        $url,
+        refundRequestBody($c)
+    )->assertOk()->json('data.review.refund_request');
+
+    $before = $p->refresh()->getAttributes();
+
+    $migration = require database_path(
+        'migrations/2026_11_30_225800_add_refund_receipt_uniqueness_guard.php'
+    );
+
+    $migration->down();
+
+    try {
+
+        $this->postJson(
+            $url,
+            refundConfirmBody($c, $refund)
+        )->assertStatus(503);
+
+        expect($p->refresh()->getAttributes())
+            ->toEqual($before);
+
+    } finally {
+
+        $migration->up();
+    }
+
+    $this->postJson(
+        $url,
+        refundConfirmBody($c, $refund)
+    )->assertOk();
+
+    Http::assertSentCount(1);
 });

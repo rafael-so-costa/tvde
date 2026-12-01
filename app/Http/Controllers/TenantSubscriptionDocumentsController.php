@@ -61,54 +61,213 @@ final class TenantSubscriptionDocumentsController extends Controller
     public static function receiptPayment(
         BillingCharge $charge
     ): ?BillingPayment {
-        if (
-            $charge->status !== BillingCharge::STATUS_PAID ||
-            !$charge->paid_at
-        ) {
+        if ($charge->status !== BillingCharge::STATUS_PAID || !$charge->paid_at) {
             return null;
         }
 
-        $paid = $charge->payments->where(
-            'status',
-            BillingPayment::STATUS_PAID
-        );
+        $paid = $charge->payments->where('status', BillingPayment::STATUS_PAID);
+        $p = $paid->count() === 1 ? $paid->first() : null;
 
-        $payment = $paid->count() === 1
-            ? $paid->first()
-            : null;
-
-        if (
-            !$payment ||
-            !$payment->paid_at ||
-            (bool) data_get($payment->metadata, 'mock', false) ||
-            (bool) data_get($payment->metadata, 'sandbox', false) ||
-            (string) $payment->amount !== (string) $charge->total ||
-            $payment->currency !== $charge->currency
-        ) {
+        if (!$p || !$p->paid_at || $p->billing_charge_id !== $charge->id ||
+            $p->currency !== $charge->currency ||
+            (bool) data_get($p->metadata, 'mock', false) ||
+            (bool) data_get($p->metadata, 'sandbox', false) ||
+            $charge->payments->contains('status', BillingPayment::STATUS_PENDING) ||
+            filled(data_get($p->metadata, 'late_payment_review.state'))) {
             return null;
         }
 
-        $free =
-            $payment->provider === 'internal_coupon' &&
-            $payment->method === 'coupon' &&
-            (string) $charge->total === '0.00' &&
-            data_get(
-                $charge->metadata,
-                'settlement_kind'
-            ) === 'free_coupon' &&
-            data_get(
-                $payment->metadata,
-                'settlement_kind'
-            ) === 'free_coupon';
+        $kind = data_get($charge->metadata, 'settlement_kind');
+        $credit = data_get($charge->metadata, 'credit_settlement');
+        $total = self::cents((string) $charge->total);
 
-        $monetary =
-            $payment->provider === 'ifthenpay' &&
-            $payment->method === BillingPayment::METHOD_MULTIBANCO &&
-            (float) $charge->total > 0;
+        if ($total === null) {
+            return null;
+        }
 
-        return $free || $monetary
-            ? $payment
-            : null;
+        // No fallback to a conventional receipt for a malformed credit record.
+        if ($credit !== null || data_get($charge->metadata, 'credit_issuance') !== null ||
+            in_array($kind, ['full_credit', 'partial_credit'], true) ||
+            $p->provider === 'internal_credit' || $p->method === 'credit' ||
+            data_get($p->metadata, 'settlement_kind') === 'full_credit' ||
+            data_get($p->metadata, 'payment_kind') === 'partial_credit_external') {
+            return self::validCreditReceipt($charge, $p, $kind, $total) ? $p : null;
+        }
+
+        if ((string) $p->amount !== (string) $charge->total) {
+            return null;
+        }
+
+        $free = $p->provider === 'internal_coupon' && $p->method === 'coupon' &&
+            $total === 0 && $kind === 'free_coupon' &&
+            data_get($p->metadata, 'settlement_kind') === 'free_coupon';
+
+        $monetary = $p->provider === 'ifthenpay' &&
+            $p->method === BillingPayment::METHOD_MULTIBANCO && $total > 0 &&
+            $kind !== 'free_coupon' &&
+            data_get($p->metadata, 'settlement_kind') !== 'free_coupon';
+
+        return $free || $monetary ? $p : null;
+    }
+
+    private static function validCreditReceipt(
+        BillingCharge $c, BillingPayment $p, mixed $kind, int $total
+    ): bool {
+        $credit = data_get($c->metadata, 'credit_settlement.amount_cents');
+        if (!in_array($kind, ['full_credit', 'partial_credit'], true) ||
+            !$c->tenant_id || $c->source_type !== BillingCharge::SOURCE_SAAS_SUBSCRIPTION ||
+            $c->currency !== 'EUR' || $total <= 0 ||
+            (string) $c->subtotal !== (string) $c->total || (string) $c->discount !== '0.00' ||
+            data_get($c->metadata, 'renewal') !== true ||
+            data_get($c->metadata, 'credit_settlement.version') !== 1 ||
+            !is_int($credit) || $credit <= 0 || $credit > $total ||
+            $c->payments->count() !== 1 || !$p->paid_at->equalTo($c->paid_at) ||
+            !$c->period_start || !$c->period_end || !$c->period_end->gt($c->period_start) ||
+            data_get($p->metadata, 'mock') !== false ||
+            data_get($p->metadata, 'sandbox') !== false) {
+            return false;
+        }
+
+        if ($kind === 'full_credit') {
+            if ($credit !== $total || $p->provider !== 'internal_credit' ||
+                $p->method !== 'credit' || (string) $p->amount !== (string) $c->total ||
+                data_get($p->metadata, 'settlement_kind') !== 'full_credit' ||
+                data_get($p->metadata, 'credit_amount_cents') !== $credit ||
+                data_get($c->metadata, 'credit_issuance') !== null ||
+                $p->entity !== null || $p->reference !== null || $p->external_id !== null ||
+                $p->provider_reference !== null || $p->expires_at !== null) {
+                return false;
+            }
+        } else {
+            $external = data_get($c->metadata, 'credit_settlement.external_cents');
+            if ($credit >= $total || $external !== $total - $credit ||
+                data_get($c->metadata, 'credit_settlement.total_cents') !== $total ||
+                data_get($c->metadata, 'credit_settlement.kind') !== 'partial_credit' ||
+                data_get($c->metadata, 'credit_issuance.state') !== 'settled' ||
+                $p->provider !== 'ifthenpay' || $p->method !== BillingPayment::METHOD_MULTIBANCO ||
+                self::cents((string) $p->amount) !== $external ||
+                $p->provider_reference !== $c->number || !filled($p->external_id) ||
+                !preg_match('/\A[0-9]{9}\z/', (string) $p->reference) ||
+                ($p->entity !== null && !preg_match('/\A[0-9]{5}\z/', (string) $p->entity)) ||
+                data_get($p->metadata, 'payment_kind') !== 'partial_credit_external' ||
+                data_get($p->metadata, 'order_id') !== $p->provider_reference ||
+                data_get($p->metadata, 'request_id') !== $p->external_id ||
+                !self::validMixedEvidence($p, $external)) {
+                return false;
+            }
+        }
+
+        // Historical evidence is independent of the current spending flags.
+        // Only credit records require the optional ledger tables.
+        if (!\Illuminate\Support\Facades\Schema::hasTable('saas_credit_allocations') ||
+            !\Illuminate\Support\Facades\Schema::hasTable('saas_credit_grants')) {
+            return false;
+        }
+
+        $rows = \Illuminate\Support\Facades\DB::table('saas_credit_allocations as a')
+            ->useWritePdo()
+            ->leftJoin('saas_credit_grants as g', 'g.id', '=', 'a.credit_grant_id')
+            ->where('a.billing_charge_id', $c->id)
+            ->get(['a.tenant_id', 'a.amount_cents', 'a.state', 'a.reserved_at',
+                'a.consumed_at', 'a.released_at', 'g.tenant_id as grant_tenant',
+                'g.currency as grant_currency', 'g.amount_cents as grant_amount']);
+
+        $sum = 0;
+        foreach ($rows as $row) {
+            $value = (string) $row->amount_cents;
+            if ($row->tenant_id !== $c->tenant_id || $row->grant_tenant !== $c->tenant_id ||
+                $row->grant_currency !== 'EUR' || $row->state !== 'consumed' ||
+                !$row->reserved_at || !$row->consumed_at || $row->released_at !== null ||
+                !preg_match('/\A[1-9][0-9]{0,11}\z/', $value) ||
+                !preg_match('/\A[1-9][0-9]{0,17}\z/', (string) $row->grant_amount) ||
+                (int) $value > (int) $row->grant_amount || (int) $value > $credit - $sum) {
+                return false;
+            }
+
+            // Compare database timestamps in the same storage timezone as the charge.
+            if ((string) $row->consumed_at !== (string) $c->getRawOriginal('paid_at')) {
+                return false;
+            }
+            $sum += (int) $value;
+        }
+
+        return $rows->isNotEmpty() && $sum === $credit;
+    }
+
+    private static function validMixedEvidence(BillingPayment $p, int $external): bool
+    {
+        foreach (['ifthenpay_callback', 'ifthenpay_reconciliation'] as $source) {
+            $e = data_get($p->metadata, $source);
+            if (!is_array($e) || ($e['source'] ?? null) !== $source ||
+                ($e['order_id'] ?? null) !== $p->provider_reference ||
+                ($e['request_id'] ?? null) !== $p->external_id ||
+                ($e['reference'] ?? null) !== $p->reference ||
+                !is_string($e['amount'] ?? null) ||
+                !preg_match('/\A(0|[1-9][0-9]{0,9})(?:[.,]([0-9]{1,2}))?\z/', $e['amount'], $m) ||
+                (int) $m[1] * 100 + (int) str_pad($m[2] ?? '', 2, '0') !== $external ||
+                !filled($e['payment_datetime'] ?? null) || !array_key_exists('entity', $e)) {
+                continue;
+            }
+
+            if ($p->entity !== null && $e['entity'] === $p->entity) {
+                return true;
+            }
+
+            if ($p->entity === null && $source === 'ifthenpay_reconciliation' &&
+                $e['entity'] === null && ($e['provider_entity'] ?? null) === 'MB' &&
+                data_get($p->metadata, 'mixed_recovery.source') === 'backoffice_mixed_missing_reference' &&
+                data_get($p->metadata, 'mixed_recovery.provider_entity') === 'MB' &&
+                filled(data_get($p->metadata, 'mixed_recovery.verified_by_user_id'))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static function settlement(BillingCharge $charge): ?array
+    {
+        $p = self::receiptPayment($charge);
+        return $p ? self::breakdown($charge, $p) : null;
+    }
+
+    private static function breakdown(BillingCharge $c, BillingPayment $p): array
+    {
+        $kind = match (true) {
+            $p->provider === 'internal_coupon' => 'free_coupon',
+            $p->provider === 'internal_credit' => 'full_credit',
+            data_get($c->metadata, 'settlement_kind') === 'partial_credit' => 'partial_credit',
+            default => 'monetary',
+        };
+
+        return [
+            'kind' => $kind,
+            'credit_cents' => in_array($kind, ['full_credit', 'partial_credit'], true)
+                ? data_get($c->metadata, 'credit_settlement.amount_cents') : 0,
+            'external_cents' => in_array($kind, ['monetary', 'partial_credit'], true)
+                ? self::cents((string) $p->amount) : 0,
+        ];
+    }
+
+    private static function cents(string $value): ?int
+    {
+        return preg_match('/\A(0|[1-9][0-9]{0,9})\.([0-9]{2})\z/', $value, $m)
+            ? (int) $m[1] * 100 + (int) $m[2] : null;
+    }
+
+    public static function decimalCents(int $value): string
+    {
+        return intdiv($value, 100).'.'.str_pad((string) ($value % 100), 2, '0', STR_PAD_LEFT);
+    }
+
+    private static function settlementLabel(string $kind): string
+    {
+        return match ($kind) {
+            'free_coupon' => 'Cupão integral',
+            'full_credit' => 'Crédito comercial integral',
+            'partial_credit' => 'Crédito comercial + Multibanco',
+            default => 'Multibanco',
+        };
     }
 
     public function statement(
@@ -175,11 +334,15 @@ final class TenantSubscriptionDocumentsController extends Controller
                 'Liquidada em',
                 'Situação do comprovativo',
                 'Situação financeira',
+                'Meio de liquidação',
+                'Crédito utilizado',
+                'Pagamento monetário nesta cobrança',
             ], ';', '"', '');
 
             foreach ($charges as $charge) {
 
                 $proof = self::receiptPayment($charge);
+                $parts = $proof ? self::breakdown($charge, $proof) : null;
 
                 $test = $charge->payments->contains(
                     fn ($p) =>
@@ -236,6 +399,10 @@ final class TenantSubscriptionDocumentsController extends Controller
                 $row[] =
                     $situation['payment_situation_label'];
 
+                $row[] = $parts ? self::settlementLabel($parts['kind']) : '';
+                $row[] = $parts ? self::decimalCents($parts['credit_cents']) : '';
+                $row[] = $parts ? self::decimalCents($parts['external_cents']) : '';
+
                 fputcsv(
                     $stream,
                     array_map([$this, 'csvCell'], $row),
@@ -290,7 +457,8 @@ final class TenantSubscriptionDocumentsController extends Controller
             'Comprovativo indisponível para esta cobrança.'
         );
 
-        $free = $payment->provider === 'internal_coupon';
+        $parts = self::breakdown($record, $payment);
+        $free = $parts['kind'] === 'free_coupon';
 
         $rows = [
             'Organização (dados atuais)' =>
@@ -321,7 +489,13 @@ final class TenantSubscriptionDocumentsController extends Controller
                 $record->total.' '.$record->currency,
 
             'Meio de liquidação' =>
-                $free ? 'Cupão integral' : 'Multibanco',
+                self::settlementLabel($parts['kind']),
+
+            'Crédito comercial utilizado' =>
+                self::decimalCents($parts['credit_cents']).' '.$record->currency,
+
+            'Pagamento monetário nesta cobrança' =>
+                self::decimalCents($parts['external_cents']).' '.$record->currency,
 
             'Data de liquidação registada' =>
                 $this->date($record->paid_at),
@@ -349,6 +523,14 @@ final class TenantSubscriptionDocumentsController extends Controller
             $html .=
                 '<p>Período atribuído por cupão integral. '
                 .'Não houve pagamento monetário.</p>';
+        }
+
+        if ($parts['kind'] === 'full_credit') {
+            $html .= '<p>Liquidação por crédito comercial integral. '
+                .'Não houve pagamento monetário nesta cobrança.</p>';
+        } elseif ($parts['kind'] === 'partial_credit') {
+            $html .= '<p>Liquidação mista. Apenas a componente Multibanco '
+                .'corresponde ao pagamento monetário desta cobrança.</p>';
         }
 
         $html .= '<table>';

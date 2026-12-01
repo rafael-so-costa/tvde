@@ -114,6 +114,16 @@ class IfthenpayCallbackController extends Controller
             );
         }
 
+        if (
+            strlen($payload['order_id']) > 255 ||
+            strlen($payload['request_id']) > 255 ||
+            strlen($payload['payment_datetime']) > 100 ||
+            !preg_match('/\A[0-9]{5}\z/', $this->queryString($request, 'entity')) ||
+            !preg_match('/\A[0-9]{9}\z/', $this->queryString($request, 'reference'))
+        ) {
+            return $this->reject('invalid_callback_identity', $payload);
+        }
+
         $callbackCents =
             $this->amountToCents(
                 $payload['amount']
@@ -129,8 +139,8 @@ class IfthenpayCallbackController extends Controller
             );
         }
 
-        $payment =
-            BillingPayment::query()
+        $matches =
+            BillingPayment::query()->useWritePdo()
                 ->where(
                     'provider',
                     'ifthenpay'
@@ -160,6 +170,42 @@ class IfthenpayCallbackController extends Controller
                             $payload['entity']
                         )
                     ) {
+                        $query->orWhere(
+                            function ($mixedRecovered) {
+
+                                $mixedRecovered
+                                    ->whereNull('entity')
+                                    ->where(
+                                        'status',
+                                        BillingPayment::STATUS_PAID
+                                    )
+                                    ->where(
+                                        'metadata->mixed_recovery->source',
+                                        'backoffice_mixed_missing_reference'
+                                    )
+                                    ->where(
+                                        'metadata->mixed_recovery->provider_entity',
+                                        'MB'
+                                    )
+                                    ->whereHas(
+                                        'charge',
+                                        fn ($charge) => $charge
+                                            ->where(
+                                                'source_type',
+                                                BillingCharge::SOURCE_SAAS_SUBSCRIPTION
+                                            )
+                                            ->where(
+                                                'status',
+                                                BillingCharge::STATUS_PAID
+                                            )
+                                            ->where(
+                                                'metadata->settlement_kind',
+                                                'partial_credit'
+                                            )
+                                    );
+                            }
+                        );
+
                         $query->orWhere(
                             function ($recovered) {
 
@@ -197,14 +243,29 @@ class IfthenpayCallbackController extends Controller
                     'reference',
                     $payload['reference']
                 )
-                ->latest()
-                ->first();
+                ->limit(2)
+                ->get();
+
+        if ($matches->count() > 1) {
+            return $this->reject('ambiguous_payment_identity', $payload);
+        }
+
+        $payment = $matches->first();
 
         if (! $payment) {
             return $this->reject(
                 'payment_not_found',
                 $payload
             );
+        }
+
+        if (
+            $payment->provider_reference !== $payload['order_id'] ||
+            $payment->external_id !== $payload['request_id'] ||
+            $payment->reference !== $payload['reference'] ||
+            ($payment->entity !== null && $payment->entity !== $payload['entity'])
+        ) {
+            return $this->reject('payment_identity_mismatch', $payload);
         }
 
         $paymentCents =
@@ -238,6 +299,7 @@ class IfthenpayCallbackController extends Controller
                     [
                         BillingPayment::STATUS_PENDING,
                         BillingPayment::STATUS_PAID,
+                        BillingPayment::STATUS_EXPIRED,
                     ],
                     true
                 )
@@ -280,6 +342,12 @@ class IfthenpayCallbackController extends Controller
                         [
                             'payment_datetime' =>
                                 $payload['payment_datetime'],
+
+                            'order_id' => $payload['order_id'],
+                            'request_id' => $payload['request_id'],
+                            'entity' => $payload['entity'],
+                            'reference' => $payload['reference'],
+                            'amount' => $payload['amount'],
                         ]
                     );
                 } catch (ValidationException) {
@@ -395,7 +463,7 @@ class IfthenpayCallbackController extends Controller
 
         if (
             ! preg_match(
-                '/^\d+(?:\.\d{1,2})?$/',
+                '/\A[0-9]{1,10}(?:\.[0-9]{1,2})?\z/',
                 $normalized
             )
         ) {

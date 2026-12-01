@@ -32,6 +32,7 @@ final class BillingChargeSituation
                     'reported',
                     'verified_for_manual_review',
                     'under_review',
+                    'refund_requested',
                 ],
                 true
             )

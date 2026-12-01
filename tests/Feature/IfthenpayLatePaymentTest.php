@@ -230,3 +230,283 @@ test('5c2i pagamento externo divergente nao e confirmado', function () {
         'late_payment_review.state'
     ))->toBe('reported');
 });
+
+
+test('callback rejects oversized and malformed monetary amounts without writes', function () {
+    [$charge, $payment] = lateTestFixture();
+    $before = $payment->refresh()->getAttributes();
+    $chargeBefore = $charge->refresh()->getAttributes();
+
+    foreach ([
+        '999999999999999999999999999999',
+        '10000000000.00',
+        '29.900',
+        '2.99e1',
+        '-29.90',
+        '0.00',
+    ] as $amount) {
+        $this->get(
+            lateTestUrl(['amount' => $amount])
+        )->assertStatus(400);
+    }
+
+    expect($payment->refresh()->getAttributes())
+        ->toEqual($before);
+
+    expect($charge->refresh()->getAttributes())
+        ->toEqual($chargeBefore);
+
+    $this->get(
+        lateTestUrl(['amount' => '29,90'])
+    )->assertOk();
+
+    Http::assertNothingSent();
+});
+
+test('callback rejects malformed identity and oversized evidence before recording payment', function () {
+    [$charge, $payment] = lateTestFixture();
+    $before = $payment->refresh()->getAttributes();
+    $chargeBefore = $charge->refresh()->getAttributes();
+
+    foreach ([
+        ['entity' => 'x11990'],
+        ['reference' => '123-456-789'],
+        ['requestId' => str_repeat('x', 256)],
+        ['orderId' => str_repeat('x', 256)],
+        ['payment_datetime' => str_repeat('x', 101)],
+    ] as $override) {
+        $this->get(lateTestUrl($override))
+            ->assertStatus(400);
+    }
+
+    expect($payment->refresh()->getAttributes())
+        ->toEqual($before);
+
+    expect($charge->refresh()->getAttributes())
+        ->toEqual($chargeBefore);
+
+    $this->get(lateTestUrl())->assertOk();
+
+    Http::assertNothingSent();
+});
+
+test('callback refuses ambiguous provider identity without selecting the latest payment', function () {
+    [$charge, $payment] = lateTestFixture();
+
+    // Create an inconsistent historical fixture.
+    // Copy only writable fields, not generated columns.
+
+    $other = BillingPayment::create(
+        $payment->only($payment->getFillable())
+    );
+
+    $before = $payment->refresh()->getAttributes();
+    $otherBefore = $other->refresh()->getAttributes();
+    $chargeBefore = $charge->refresh()->getAttributes();
+
+    $this->get(lateTestUrl())->assertStatus(400);
+
+    expect($payment->refresh()->getAttributes())
+        ->toEqual($before);
+
+    expect($other->refresh()->getAttributes())
+        ->toEqual($otherBefore);
+
+    expect($charge->refresh()->getAttributes())
+        ->toEqual($chargeBefore);
+
+    expect(BillingPayment::count())->toBe(2);
+
+    Http::assertNothingSent();
+});
+
+test('late callback rejects stale locked identity and preserves idempotent review', function () {
+    [$charge, $payment] = lateTestFixture();
+    $snapshot = $payment->fresh()->load('charge');
+    $evidence = [
+        'order_id' => $snapshot->provider_reference,
+        'request_id' => $snapshot->external_id,
+        'entity' => $snapshot->entity,
+        'reference' => $snapshot->reference,
+        'amount' => (string) $snapshot->amount,
+        'payment_datetime' => '15-11-2026 18:00:00',
+    ];
+
+    $payment->update(['entity' => '11991']);
+
+    $before = $payment->refresh()->getAttributes();
+    $chargeBefore = $charge->refresh()->getAttributes();
+
+    $late = app(IfthenpayLatePaymentService::class);
+
+    expect(fn () => $late->recordCallback($snapshot, $evidence))
+        ->toThrow(\Illuminate\Validation\ValidationException::class);
+
+    expect($payment->refresh()->getAttributes())->toEqual($before);
+    expect($charge->refresh()->getAttributes())->toEqual($chargeBefore);
+
+    $this->get(lateTestUrl(['entity' => '11991']))->assertOk();
+
+    $reported = $payment->refresh()->getAttributes();
+
+    $this->travel(5)->minutes();
+
+    $this->get(lateTestUrl(['entity' => '11991']))->assertOk();
+
+    expect($payment->refresh()->getAttributes())->toEqual($reported);
+    expect($charge->refresh()->getAttributes())->toEqual($chargeBefore);
+
+    Http::assertNothingSent();
+});
+
+test('late reconciliation refuses changed identity during provider lookup in both modes', function () {
+    [$charge, $payment] = lateTestFixture();
+
+    $this->get(lateTestUrl())->assertOk();
+
+    $chargeBefore = $charge->refresh()->getAttributes();
+    $nextEntity = '11991';
+
+    Http::fake(function () use ($payment, &$nextEntity) {
+        $current = $payment->fresh();
+
+        $row = [
+            'reference' => $current->reference,
+            'requestId' => $current->external_id,
+            'orderId' => $current->provider_reference,
+            'amount' => (string) $current->amount,
+            'entity' => $current->entity,
+        ];
+
+        // Simulate a change between lookup and lock.
+
+        $current->update(['entity' => $nextEntity]);
+
+        return Http::response(['payments' => [$row]]);
+    });
+
+    $late = app(IfthenpayLatePaymentService::class);
+
+    foreach ([null, $payment->id] as $id) {
+
+        $result = $late->reconcile(null, $id);
+
+        expect($result)->toMatchArray([
+            'checked' => 1,
+            'verified' => 0,
+            'unconfirmed' => 1,
+            'errors' => 0,
+        ]);
+
+        expect($payment->refresh()->entity)->toBe($nextEntity);
+
+        expect(data_get(
+            $payment->metadata,
+            'late_payment_review.state'
+        ))->toBe('reported');
+
+        expect($payment->paid_at)->toBeNull();
+
+        expect($charge->refresh()->getAttributes())
+            ->toEqual($chargeBefore);
+
+        $nextEntity = '11992';
+    }
+
+    Http::assertSentCount(2);
+});
+
+test('late reconciliation rejects ambiguous and incompatible provider rows without financial changes', function () {
+    [$charge, $payment] = lateTestFixture();
+
+    $this->get(lateTestUrl())->assertOk();
+
+    $before = $payment->refresh()->getAttributes();
+    $chargeBefore = $charge->refresh()->getAttributes();
+
+    $row = [
+        'reference' => $payment->reference,
+        'requestId' => $payment->external_id,
+        'orderId' => $payment->provider_reference,
+        'amount' => (string) $payment->amount,
+        'entity' => $payment->entity,
+    ];
+
+    Http::fake([
+        config('billing.providers.ifthenpay.reconciliation_url') =>
+            Http::sequence()
+                ->push(['payments' => [$row, $row]])
+                ->push([
+                    'payments' => [
+                        array_replace($row, ['status' => 'pending']),
+                    ],
+                ])
+                ->push([
+                    'payments' => [
+                        array_replace($row, ['entity' => '99999']),
+                    ],
+                ])
+                ->push([
+                    'payments' => [
+                        array_replace($row, ['amount' => '29.900']),
+                    ],
+                ])
+                ->push(['payments' => [$row]]),
+    ]);
+
+    $late = app(IfthenpayLatePaymentService::class);
+
+    foreach (range(1, 4) as $i) {
+
+        expect($late->reconcile()['unconfirmed'])->toBe(1);
+
+        expect($payment->refresh()->getAttributes())
+            ->toEqual($before);
+
+        expect($charge->refresh()->getAttributes())
+            ->toEqual($chargeBefore);
+    }
+
+    expect($late->reconcile()['verified'])->toBe(1);
+
+    expect(data_get(
+        $payment->refresh()->metadata,
+        'late_payment_review.state'
+    ))->toBe('verified_for_manual_review');
+
+    expect($payment->paid_at)->toBeNull();
+
+    expect($charge->refresh()->getAttributes())
+        ->toEqual($chargeBefore);
+
+    Http::assertSentCount(5);
+});
+
+test('automatic late reconciliation refuses simulated receipts before HTTP', function () {
+    [$charge, $payment] = lateTestFixture();
+
+    $this->get(lateTestUrl())->assertOk();
+
+    $metadata = $payment->refresh()->metadata;
+    $metadata['mock'] = true;
+
+    $payment->update(['metadata' => $metadata]);
+
+    $before = $payment->refresh()->getAttributes();
+    $chargeBefore = $charge->refresh()->getAttributes();
+
+    $result = app(
+        IfthenpayLatePaymentService::class
+    )->reconcile();
+
+    expect($result['verified'])->toBe(0);
+    expect($result['errors'])->toBe(1);
+
+    expect($payment->refresh()->getAttributes())
+        ->toEqual($before);
+
+    expect($charge->refresh()->getAttributes())
+        ->toEqual($chargeBefore);
+
+    Http::assertNothingSent();
+});

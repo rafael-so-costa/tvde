@@ -275,73 +275,26 @@ class IfthenpayReconciliationService
             );
         }
 
-        // Query the original order, not a broad
-        // list of potentially unrelated payments.
+        $row = $this->readMixedRow($charge, $boKey);
 
-        $response = Http::acceptJson()
-            ->asJson()
-            ->timeout(
-                max(
-                    1,
-                    (int) config(
-                        'billing.providers.ifthenpay.reconciliation_timeout',
-                        15
-                    )
-                )
-            )
-            ->post(
-                (string) config(
-                    'billing.providers.ifthenpay.reconciliation_url',
-                    'https://api.ifthenpay.com/v2/payments/read'
-                ),
-                [
-                    'boKey' => $boKey,
-                    'orderId' => $charge->number,
-                ]
-            );
-
-        $data = $response->json();
-
-        if (
-            !$response->successful() ||
-
-            !is_array($data) ||
-
-            !in_array(
-                $data['status'] ?? null,
-                [200, '200'],
-                true
-            ) ||
-
-            !is_array(
-                $data['payments'] ?? null
-            ) ||
-
-            !array_is_list(
-                $data['payments']
-            )
-        ) {
-            throw new RuntimeException(
-                'Resposta externa de reconciliação inválida.'
-            );
-        }
-
-        if ($data['payments'] === []) {
+        if ($row === null) {
             return null;
         }
 
-        if (
-            count($data['payments']) !== 1 ||
+        return $this->mixedEvidenceFromRow(
+            $payment,
+            $charge,
+            $row,
+            $hash
+        );
+    }
 
-            !is_array(
-                $row = $data['payments'][0]
-            )
-        ) {
-            throw new RuntimeException(
-                'Evidência externa ambígua.'
-            );
-        }
-
+    private function mixedEvidenceFromRow(
+        BillingPayment $payment,
+        \App\Models\BillingCharge $charge,
+        array $row,
+        string $hash
+    ): array {
         $key = trim(
             (string) config(
                 'billing.providers.ifthenpay.mb_key',
@@ -475,6 +428,653 @@ class IfthenpayReconciliationService
         );
 
         return $evidence;
+    }
+
+    private function readMixedRow(
+        \App\Models\BillingCharge $charge,
+        string $boKey
+    ): ?array {
+        // Query the original order, not a broad
+        // list of potentially unrelated payments.
+
+        $response = Http::acceptJson()
+            ->asJson()
+            ->timeout(
+                max(
+                    1,
+                    (int) config(
+                        'billing.providers.ifthenpay.reconciliation_timeout',
+                        15
+                    )
+                )
+            )
+            ->post(
+                (string) config(
+                    'billing.providers.ifthenpay.reconciliation_url',
+                    'https://api.ifthenpay.com/v2/payments/read'
+                ),
+                [
+                    'boKey' => $boKey,
+                    'orderId' => $charge->number,
+                ]
+            );
+
+        $data = $response->json();
+
+        if (
+            !$response->successful() ||
+
+            !is_array($data) ||
+
+            !in_array(
+                $data['status'] ?? null,
+                [200, '200'],
+                true
+            ) ||
+
+            !is_array(
+                $data['payments'] ?? null
+            ) ||
+
+            !array_is_list(
+                $data['payments']
+            )
+        ) {
+            throw new RuntimeException(
+                'Resposta externa de reconciliação inválida.'
+            );
+        }
+
+        if ($data['payments'] === []) {
+            return null;
+        }
+
+        if (
+            count($data['payments']) !== 1 ||
+
+            !is_array(
+                $row = $data['payments'][0]
+            )
+        ) {
+            throw new RuntimeException(
+                'Evidência externa ambígua.'
+            );
+        }
+
+        return $row;
+    }
+
+    /**
+     * Recover an externally confirmed mixed payment.
+     * Never issue a new reference.
+     */
+    public function recoverMissingMixed(
+        string $id,
+        \App\Models\User $actor
+    ): BillingPayment {
+        abort_unless($actor->isSuperAdmin(), 403);
+
+        $reject = static function (string $message): never {
+            throw ValidationException::withMessages([
+                'payment' => $message,
+            ]);
+        };
+
+        $snapshot = \App\Models\BillingCharge::query()
+            ->useWritePdo()
+            ->findOrFail($id);
+
+        $hash = self::mixedAccountHash();
+
+        $boKey = trim((string) config(
+            'billing.providers.ifthenpay.backoffice_key',
+            ''
+        ));
+
+        if (
+            $boKey === '' ||
+            !config('billing.providers.ifthenpay.enabled')
+        ) {
+            $reject('Integração Ifthenpay indisponível.');
+        }
+
+        $this->assertMissingMixed($snapshot, $hash);
+
+        if ($snapshot->payments()->useWritePdo()->exists()) {
+            $reject('Já existe pagamento local.');
+        }
+
+        // The provider lookup is read-only.
+        // No financial transaction is held during HTTP.
+
+        $row = $this->readMixedRow(
+            $snapshot,
+            $boKey
+        );
+
+        if ($row === null) {
+            $reject(
+                'Nenhum pagamento externo confirmado. Reserva preservada.'
+            );
+        }
+
+        return \Illuminate\Support\Facades\DB::transaction(
+            function () use (
+                $snapshot,
+                $hash,
+                $row,
+                $actor,
+                $reject
+            ): BillingPayment {
+
+                // Lock order:
+                // subscription -> charge -> payments -> wallet.
+
+                $s = \App\Models\SaasSubscription::query()
+                    ->lockForUpdate()
+                    ->findOrFail($snapshot->source_id);
+
+                $c = \App\Models\BillingCharge::query()
+                    ->lockForUpdate()
+                    ->findOrFail($snapshot->id);
+
+                if (
+                    $s->tenant_id !== $c->tenant_id ||
+                    $c->getAttributes() !== $snapshot->getAttributes() ||
+                    $c->payments()->lockForUpdate()->first()
+                ) {
+                    $reject(
+                        'Cobrança alterada durante a recuperação.'
+                    );
+                }
+
+                $this->assertMissingMixed($c, $hash);
+
+                $entity = $row['entity'] ?? null;
+
+                if (
+                    !is_string($entity) ||
+                    (
+                        $entity !== 'MB' &&
+                        !preg_match('/\A[0-9]{5}\z/', $entity)
+                    ) ||
+                    !is_string($row['requestId'] ?? null) ||
+                    !preg_match(
+                        '/\A[A-Za-z0-9_-]{1,255}\z/',
+                        $row['requestId']
+                    ) ||
+                    !is_string($row['reference'] ?? null) ||
+                    !preg_match('/\A[0-9]{9}\z/', $row['reference'])
+                ) {
+                    $reject('Identificadores externos inválidos.');
+                }
+
+                $external = data_get(
+                    $c->metadata,
+                    'credit_settlement.external_cents'
+                );
+
+                // Prepare a model in memory, without writing.
+                // If the provider reports only MB, preserve NULL.
+
+                $p = new BillingPayment([
+                    'billing_charge_id' => $c->id,
+                    'provider' => 'ifthenpay',
+                    'method' => BillingPayment::METHOD_MULTIBANCO,
+                    'status' => BillingPayment::STATUS_PENDING,
+                    'amount' => sprintf(
+                        '%d.%02d',
+                        intdiv($external, 100),
+                        $external % 100
+                    ),
+                    'currency' => 'EUR',
+                    'external_id' => $row['requestId'],
+                    'provider_reference' => $c->number,
+                    'entity' => $entity === 'MB' ? null : $entity,
+                    'reference' => $row['reference'],
+                    'expires_at' => null,
+
+                    'metadata' => [
+                        'payment_kind' => 'partial_credit_external',
+                        'order_id' => $c->number,
+                        'request_id' => $row['requestId'],
+                        'mock' => false,
+                        'sandbox' => false,
+
+                        'mixed_recovery' => [
+                            'source' =>
+                                'backoffice_mixed_missing_reference',
+
+                            'provider_entity' => $entity,
+
+                            'verified_by_user_id' =>
+                                (string) $actor->id,
+
+                            'verified_at' =>
+                                now()->toIso8601String(),
+                        ],
+                    ],
+                ]);
+
+                // Reuse the exact verifier previously approved.
+
+                $evidence = $this->mixedEvidenceFromRow(
+                    $p,
+                    $c,
+                    $row,
+                    $hash
+                );
+
+                // Conservative duplicate detection.
+                // Never reuse an ambiguous reference.
+
+                if (
+                    BillingPayment::query()
+                        ->where('provider', 'ifthenpay')
+                        ->where(
+                            fn ($q) => $q
+                                ->where('external_id', $p->external_id)
+                                ->orWhere('provider_reference', $c->number)
+                                ->orWhere('reference', $p->reference)
+                        )
+                        ->lockForUpdate()
+                        ->first()
+                ) {
+                    $reject('Identidade externa já registada.');
+                }
+
+                $meta = $c->metadata;
+
+                $meta['credit_issuance']['state'] =
+                    'issued';
+
+                // Local reconstruction timestamp,
+                // not the original external issuance date.
+
+                $meta['credit_issuance']['issued_at'] =
+                    now()->toIso8601String();
+
+                $meta['credit_issuance']['recovered_at'] =
+                    now()->toIso8601String();
+
+                $c->metadata = $meta;
+
+                $c->save();
+
+                $p->save();
+
+                // Existing settlement engine validates the
+                // reservation and activates the subscription.
+                //
+                // Any failure rolls back reconstruction too.
+
+                return $this->billing->confirmPaid(
+                    $p,
+                    $evidence
+                );
+
+            },
+            1
+        );
+    }
+
+    private function assertMissingMixed(
+        \App\Models\BillingCharge $c,
+        string $hash
+    ): void {
+        $credit = data_get(
+            $c->metadata,
+            'credit_settlement.amount_cents'
+        );
+
+        $external = data_get(
+            $c->metadata,
+            'credit_settlement.external_cents'
+        );
+
+        $total = data_get(
+            $c->metadata,
+            'credit_settlement.total_cents'
+        );
+
+        if (
+            !$c->tenant_id ||
+            $c->source_type !==
+                \App\Models\BillingCharge::SOURCE_SAAS_SUBSCRIPTION ||
+            $c->status !==
+                \App\Models\BillingCharge::STATUS_PENDING ||
+            $c->paid_at ||
+            $c->currency !== 'EUR' ||
+            !preg_match('/\ASAAS-[A-F0-9]{20}\z/', $c->number) ||
+            data_get($c->metadata, 'credit_settlement.kind') !== 'partial_credit' ||
+            data_get($c->metadata, 'credit_settlement.version') !== 1 ||
+            data_get($c->metadata, 'credit_issuance.state') !== 'started' ||
+            data_get($c->metadata, 'credit_issuance.sandbox') !== false ||
+            data_get($c->metadata, 'credit_issuance.mb_key_hash') !== $hash ||
+            self::mixedAccountHash() !== $hash ||
+            !filled(data_get($c->metadata, 'credit_issuance.started_at')) ||
+            data_get($c->metadata, 'credit_issuance.issued_at') !== null ||
+            data_get($c->metadata, 'settlement_kind') !== null ||
+            !is_int($credit) ||
+            !is_int($external) ||
+            !is_int($total) ||
+            $credit <= 0 ||
+            $external <= 0 ||
+            $credit >= $total ||
+            $external !== $total - $credit ||
+            $total > 999999999999 ||
+            sprintf(
+                '%d.%02d',
+                intdiv($total, 100),
+                $total % 100
+            ) !== (string) $c->total
+        ) {
+            throw ValidationException::withMessages([
+                'payment' =>
+                    'Emissão mista incerta incompatível. Reserva preservada.',
+            ]);
+        }
+    }
+
+    public function closeIssuedMixed(
+        string $id,
+        \App\Models\User $actor,
+        array $input
+    ): \App\Models\BillingCharge {
+        abort_unless($actor->isSuperAdmin(), 403);
+
+        $reject = static function (string $message): never {
+            throw ValidationException::withMessages([
+                'payment' => $message,
+            ]);
+        };
+
+        $c = \App\Models\BillingCharge::query()
+            ->useWritePdo()
+            ->findOrFail($id);
+
+        $payments = $c->payments()->useWritePdo()->get();
+
+        if (
+            $payments->count() !== 1 ||
+            ($input['confirmation'] ?? null) !== $c->number ||
+            ($input['provider_confirmed'] ?? null) !== true ||
+            !is_string($input['external_reference'] ?? null) ||
+            mb_strlen(trim($input['external_reference'])) < 5 ||
+            mb_strlen($input['external_reference']) > 150 ||
+            !is_string($input['notes'] ?? null) ||
+            mb_strlen(trim($input['notes'])) < 20 ||
+            mb_strlen($input['notes']) > 1000
+        ) {
+            $reject('Encerramento sem confirmação documental válida.');
+        }
+
+        $p = $payments->first();
+
+        self::assertMixedClosureContext($p, $c, false);
+
+        $p->setRelation('charge', $c);
+
+        $boKey = trim((string) config(
+            'billing.providers.ifthenpay.backoffice_key',
+            ''
+        ));
+
+        if (
+            $boKey === '' ||
+            !config('billing.providers.ifthenpay.enabled')
+        ) {
+            $reject('Integração Ifthenpay indisponível.');
+        }
+
+        // An empty lookup is necessary, but is not proof of cancellation.
+        // The administrator must have independent provider evidence.
+
+        if ($this->mixedEvidence($p, $boKey) !== null) {
+            $reject('Existe pagamento externo. A reserva foi preservada.');
+        }
+
+        return \Illuminate\Support\Facades\DB::transaction(
+            function () use ($c, $p, $actor, $input, $reject) {
+
+                [$locked, $charge] =
+                    BillingService::lockPaymentContext($p->id, true);
+
+                $s = \App\Models\SaasSubscription::query()
+                    ->lockForUpdate()
+                    ->findOrFail($charge->source_id);
+
+                $all = $charge->payments()->lockForUpdate()->get();
+
+                if (
+                    $charge->getAttributes() !== $c->getAttributes() ||
+                    $locked->getAttributes() !== $p->getAttributes() ||
+                    $s->tenant_id !== $charge->tenant_id ||
+                    $all->count() !== 1 ||
+                    $all->first()->id !== $locked->id ||
+                    \App\Models\SaasCouponRedemption::query()
+                        ->where('billing_charge_id', $charge->id)
+                        ->lockForUpdate()
+                        ->first()
+                ) {
+                    $reject('Cobrança alterada durante o encerramento.');
+                }
+
+                self::assertMixedClosureContext(
+                    $locked, $charge, false
+                );
+
+                if (
+                    data_get($charge->metadata, 'credit_issuance.mb_key_hash')
+                        !== self::mixedAccountHash()
+                ) {
+                    $reject('Conta Multibanco alterada.');
+                }
+
+                $closure = [
+                    'kind' => 'provider_confirmed',
+                    'closed_by_user_id' => (string) $actor->id,
+                    'closed_at' => now()->toIso8601String(),
+                    'external_reference' => trim($input['external_reference']),
+                    'notes' => trim($input['notes']),
+                    'provider_confirmation_declared' => true,
+                    'payment_lookup_empty' => true,
+                ];
+
+                $meta = $charge->metadata;
+                $meta['credit_closure'] = $closure;
+                $meta['credit_issuance']['state'] = 'closed';
+                $meta['credit_issuance']['closed_at'] = $closure['closed_at'];
+
+                $charge->metadata = $meta;
+                $charge->status = \App\Models\BillingCharge::STATUS_EXPIRED;
+
+                $paymentMeta = $locked->metadata;
+                $paymentMeta['credit_closure'] = $closure;
+
+                $locked->metadata = $paymentMeta;
+                $locked->status = BillingPayment::STATUS_EXPIRED;
+
+                $charge->save();
+                $locked->save();
+
+                app(SaasCreditAllocationService::class)
+                    ->releaseClosedPartial($charge);
+
+                return $charge->refresh();
+
+            },
+            1
+        );
+    }
+
+    private static function assertMixedClosureContext(
+        BillingPayment $p,
+        \App\Models\BillingCharge $c,
+        bool $closed
+    ): void {
+        $credit = data_get($c->metadata, 'credit_settlement.amount_cents');
+        $external = data_get($c->metadata, 'credit_settlement.external_cents');
+        $total = data_get($c->metadata, 'credit_settlement.total_cents');
+
+        $decimal = static fn (int $n): string =>
+            sprintf('%d.%02d', intdiv($n, 100), $n % 100);
+
+        $closure = data_get($c->metadata, 'credit_closure');
+
+        if (
+            !$c->tenant_id ||
+            $c->source_type !== \App\Models\BillingCharge::SOURCE_SAAS_SUBSCRIPTION ||
+            $p->billing_charge_id !== $c->id ||
+            $c->paid_at || $p->paid_at ||
+            $c->currency !== 'EUR' || $p->currency !== 'EUR' ||
+            $c->status !== ($closed ? 'expired' : 'pending') ||
+            $p->status !== ($closed ? 'expired' : 'pending') ||
+            $p->provider !== 'ifthenpay' ||
+            $p->method !== BillingPayment::METHOD_MULTIBANCO ||
+            !$p->expires_at || !$p->expires_at->isPast() ||
+            $p->provider_reference !== $c->number ||
+            !preg_match('/\ASAAS-[A-F0-9]{20}\z/', $c->number) ||
+            !preg_match('/\A[A-Za-z0-9_-]{1,255}\z/', (string) $p->external_id) ||
+            !preg_match('/\A[0-9]{5}\z/', (string) $p->entity) ||
+            !preg_match('/\A[0-9]{9}\z/', (string) $p->reference) ||
+            data_get($p->metadata, 'mock') !== false ||
+            data_get($p->metadata, 'sandbox') !== false ||
+            data_get($p->metadata, 'payment_kind') !== 'partial_credit_external' ||
+            data_get($p->metadata, 'order_id') !== $c->number ||
+            data_get($p->metadata, 'request_id') !== $p->external_id ||
+            data_get($c->metadata, 'renewal') !== true ||
+            data_get($c->metadata, 'initial_checkout') !== false ||
+            data_get($c->metadata, 'advance_issuance') !== null ||
+            data_get($c->metadata, 'settlement_kind') !== null ||
+            data_get($c->metadata, 'credit_settlement.kind') !== 'partial_credit' ||
+            data_get($c->metadata, 'credit_settlement.version') !== 1 ||
+            data_get($c->metadata, 'credit_issuance.state') !==
+                ($closed ? 'closed' : 'issued') ||
+            data_get($c->metadata, 'credit_issuance.sandbox') !== false ||
+            !filled(data_get($c->metadata, 'credit_issuance.started_at')) ||
+            !filled(data_get($c->metadata, 'credit_issuance.issued_at')) ||
+            !preg_match(
+                '/\A[a-f0-9]{64}\z/',
+                (string) data_get($c->metadata, 'credit_issuance.mb_key_hash')
+            ) ||
+            !is_int($credit) || !is_int($external) || !is_int($total) ||
+            $credit <= 0 || $external <= 0 || $credit >= $total ||
+            $external !== $total - $credit ||
+            $total > 999999999999 ||
+            $decimal($total) !== (string) $c->total ||
+            $decimal($external) !== (string) $p->amount ||
+            (string) $c->subtotal !== (string) $c->total ||
+            (string) $c->discount !== '0.00' ||
+            (!$closed && (
+                $closure !== null ||
+                data_get($p->metadata, 'credit_closure') !== null ||
+                data_get($p->metadata, 'late_payment_review.state')
+            )) ||
+            ($closed && (
+                !is_array($closure) ||
+                $closure !== data_get($p->metadata, 'credit_closure') ||
+                ($closure['kind'] ?? null) !== 'provider_confirmed' ||
+                ($closure['provider_confirmation_declared'] ?? null) !== true ||
+                ($closure['payment_lookup_empty'] ?? null) !== true ||
+                !filled($closure['closed_by_user_id'] ?? null) ||
+                !filled($closure['external_reference'] ?? null) ||
+                !filled($closure['notes'] ?? null) ||
+                !filled($closure['closed_at'] ?? null) ||
+                data_get($c->metadata, 'credit_issuance.closed_at') !==
+                    ($closure['closed_at'] ?? null)
+            ))
+        ) {
+            throw ValidationException::withMessages([
+                'payment' => 'Encerramento misto incompatível. Reserva preservada.',
+            ]);
+        }
+    }
+
+    public static function assertClosedMixed(
+        BillingPayment $p,
+        \App\Models\BillingCharge $c
+    ): void {
+        self::assertMixedClosureContext($p, $c, true);
+    }
+
+    public function verifyClosedMixed(
+        BillingPayment $payment,
+        string $boKey,
+        ?string $actorId = null
+    ): bool {
+        $p = BillingPayment::query()
+            ->useWritePdo()
+            ->findOrFail($payment->id);
+
+        $c = $p->charge()->useWritePdo()->firstOrFail();
+
+        self::assertClosedMixed($p, $c);
+
+        $hash = self::mixedAccountHash();
+
+        if (
+            data_get($c->metadata, 'credit_issuance.mb_key_hash') !== $hash ||
+            data_get($p->metadata, 'late_payment_review.state') !== 'reported'
+        ) {
+            throw new RuntimeException('Regularização mista incompatível.');
+        }
+
+        $row = $this->readMixedRow($c, $boKey);
+
+        if ($row === null) {
+            return false;
+        }
+
+        $evidence = $this->mixedEvidenceFromRow(
+            $p, $c, $row, $hash
+        );
+
+        return \Illuminate\Support\Facades\DB::transaction(
+            function () use ($p, $c, $evidence, $actorId): bool {
+
+                [$locked, $charge] =
+                    BillingService::lockPaymentContext($p->id, true);
+
+                if (
+                    $locked->getAttributes() !== $p->getAttributes() ||
+                    $charge->getAttributes() !== $c->getAttributes()
+                ) {
+                    return false;
+                }
+
+                self::assertClosedMixed($locked, $charge);
+                self::assertMixedEvidence($locked, $charge, $evidence);
+
+                $meta = $locked->metadata;
+
+                $meta['late_payment_review']['state'] =
+                    'verified_for_manual_review';
+
+                $meta['late_payment_review']['verified_at'] =
+                    now()->toIso8601String();
+
+                $meta['late_payment_review']['verification_source'] =
+                    'ifthenpay_payments_read';
+
+                $meta['late_payment_review']['verification_trigger'] =
+                    $actorId ? 'backoffice_manual' : 'scheduled';
+
+                if ($actorId) {
+                    $meta['late_payment_review']['verified_by_user_id'] =
+                        $actorId;
+                }
+
+                $meta['mixed_late_verification'] = $evidence;
+
+                // No settlement, no access and no credit consumption.
+                $locked->metadata = $meta;
+                $locked->save();
+
+                return true;
+            },
+            1
+        );
     }
 
     private static function mixedAccountHash(): string

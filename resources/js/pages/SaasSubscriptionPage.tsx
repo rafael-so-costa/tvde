@@ -1,3 +1,4 @@
+import SaasCreditWalletPanel from "./SaasCreditWalletPanel";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "../contexts/AuthContext";
@@ -17,6 +18,7 @@ type Payment = {
     expires_at: string | null;
     paid_at: string | null;
     mock: boolean;
+    sandbox?: boolean;
 };
 
 type Charge = {
@@ -38,6 +40,11 @@ type Charge = {
     payment_situation: string;
     payment_situation_label: string;
     receipt_available: boolean;
+    settlement?: null | {
+        kind: "monetary" | "free_coupon" | "full_credit" | "partial_credit";
+        credit_cents: number;
+        external_cents: number;
+    };
     payments: Payment[];
 };
 
@@ -62,6 +69,9 @@ type History = {
         settled: string;
         discount: string;
         pending: string;
+        credit_used?: string;
+        external_paid?: string;
+        unverified_count?: number;
     }[];
 
     history: {
@@ -369,13 +379,20 @@ function SubscriptionHistory({
                     />
                 )}
 
+            <SaasCreditWalletPanel
+                key={tenantId}
+                tenantId={tenantId}
+            />
+
             {totals.map(total => (
                 <section
                     key={total.currency}
                     className="grid gap-4 sm:grid-cols-3"
                 >
                     {[
-                        ["Valor liquidado", total.settled],
+                        ["Valor nominal liquidado", total.settled],
+                        ["Crédito utilizado (validado)", total.credit_used ?? null],
+                        ["Pagamento monetário em cobranças (validado)", total.external_paid ?? null],
                         ["Descontos em cobranças liquidadas", total.discount],
                         ["Valor nominal pendente", total.pending],
                     ].map(([name, value]) => (
@@ -385,16 +402,23 @@ function SubscriptionHistory({
                             </p>
 
                             <p className="mt-2 text-2xl font-bold">
-                                {money(value, total.currency)}
+                                {value === null ? "—" : money(value, total.currency)}
                             </p>
                         </div>
                     ))}
+                    {!!total.unverified_count && (
+                        <p className="text-xs text-amber-800 sm:col-span-3">
+                            {total.unverified_count} cobrança(s) liquidada(s) sem comprovativo validado.
+                        </p>
+                    )}
                 </section>
             ))}
 
             <p className="text-xs text-slate-500">
                 Totais históricos por moeda. Liquidações simuladas
-                não são contabilizadas. Os valores pendentes podem
+                não são contabilizadas. Crédito utilizado não representa nova entrada de dinheiro.
+                As componentes validadas incluem apenas cobranças com comprovativo disponível,
+                não pagamentos tardios por regularizar. Os valores pendentes podem
                 incluir referências expiradas ou emissões por verificar.
                 Não representam necessariamente dívida exigível
                 nem constituem um extrato bancário.
@@ -525,6 +549,28 @@ function SubscriptionHistory({
                                     </p>
                                 )}
 
+                                {charge.settlement && (
+                                    <div className="rounded-lg bg-indigo-50 p-3 space-y-1">
+                                        <p className="font-semibold">
+                                            {charge.settlement.kind === "full_credit" ? "Crédito comercial integral" :
+                                                charge.settlement.kind === "partial_credit" ? "Crédito comercial + Multibanco" :
+                                                charge.settlement.kind === "free_coupon" ? "Cupão integral" : "Multibanco"}
+                                        </p>
+                                        <p>
+                                            Crédito utilizado: {money(
+                                                (charge.settlement.credit_cents / 100).toFixed(2),
+                                                charge.currency
+                                            )}
+                                        </p>
+                                        <p>
+                                            Pagamento monetário nesta cobrança: {money(
+                                                (charge.settlement.external_cents / 100).toFixed(2),
+                                                charge.currency
+                                            )}
+                                        </p>
+                                    </div>
+                                )}
+
                                 {charge.receipt_available && (
                                     <button
                                         type="button"
@@ -555,7 +601,9 @@ function SubscriptionHistory({
                                                     ? "Multibanco"
                                                     : payment.method === "coupon"
                                                         ? "Cupão"
-                                                        : payment.method
+                                                        : payment.method === "credit"
+                                                            ? "Crédito comercial"
+                                                            : payment.method
                                             }
                                             {" · "}
                                             {label(payment.status)}
@@ -563,7 +611,7 @@ function SubscriptionHistory({
                                             {money(payment.amount, payment.currency)}
                                         </p>
 
-                                        {payment.mock && (
+                                        {(payment.mock || payment.sandbox) && (
                                             <p className="text-amber-700">
                                                 Simulação — não efetuar pagamento.
                                             </p>
@@ -580,7 +628,7 @@ function SubscriptionHistory({
                                         <p>
                                             Validade: {date(payment.expires_at)}
                                             {" · "}
-                                            Pago em: {date(payment.paid_at)}
+                                            {payment.method === "credit" ? "Liquidado em: " : "Pago em: "}{date(payment.paid_at)}
                                         </p>
                                     </div>
                                 ))}

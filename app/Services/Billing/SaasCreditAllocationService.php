@@ -370,9 +370,15 @@ final class SaasCreditAllocationService
     }
 
     /** Internal: verify existing reservations without creating new ones. */
-    public function assertPartialReservation(BillingCharge $charge): void
-    {
-        $this->requireSpendingTransaction();
+    public function assertPartialReservation(
+        BillingCharge $charge,
+        bool $readOnly = false
+    ): void {
+        if ($readOnly) {
+            $this->requireTransaction();
+        } else {
+            $this->requireSpendingTransaction();
+        }
 
         $amount = data_get($charge->metadata, 'credit_settlement.amount_cents');
 
@@ -538,6 +544,85 @@ final class SaasCreditAllocationService
                 );
             }
         }
+    }
+
+    public function releaseClosedPartial(BillingCharge $charge): int
+    {
+        $this->requireTransaction();
+
+        $s = SaasSubscription::query()
+            ->lockForUpdate()
+            ->findOrFail($charge->source_id);
+
+        $c = BillingCharge::query()
+            ->lockForUpdate()
+            ->findOrFail($charge->id);
+
+        $payments = $c->payments()->lockForUpdate()->get();
+
+        if (
+            $s->tenant_id !== $c->tenant_id ||
+            $payments->count() !== 1 ||
+            \App\Models\SaasCouponRedemption::query()
+                ->where('billing_charge_id', $c->id)
+                ->lockForUpdate()
+                ->first()
+        ) {
+            $this->reject('Identidade de encerramento incompatível.');
+        }
+
+        IfthenpayReconciliationService::assertClosedMixed(
+            $payments->first(),
+            $c
+        );
+
+        $amount = data_get(
+            $c->metadata,
+            'credit_settlement.amount_cents'
+        );
+
+        [, , $rows] = $this->ledger($c->tenant_id);
+
+        $existing = $rows->where(
+            'billing_charge_id',
+            $c->id
+        );
+
+        $all = DB::table('saas_credit_allocations')
+            ->where('billing_charge_id', $c->id)
+            ->lockForUpdate()
+            ->get();
+
+        if (
+            $existing->isEmpty() ||
+            $existing->count() !== $all->count() ||
+            (int) $existing->sum('amount_cents') !== $amount
+        ) {
+            $this->reject('Reserva original incompatível.');
+        }
+
+        if ($existing->every(fn ($row) => $row->state === 'released')) {
+            return $amount;
+        }
+
+        if (!$existing->every(fn ($row) => $row->state === 'reserved')) {
+            $this->reject('Não é possível libertar os movimentos.');
+        }
+
+        $updated = DB::table('saas_credit_allocations')
+            ->where('tenant_id', $c->tenant_id)
+            ->where('billing_charge_id', $c->id)
+            ->where('state', 'reserved')
+            ->update([
+                'state' => 'released',
+                'released_at' => now(),
+            ]);
+
+        if ($updated !== $existing->count()) {
+            throw new \LogicException('Libertação de reserva inconsistente.');
+        }
+
+        return $amount;
     }
 
     private function lockCharge(

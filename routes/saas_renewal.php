@@ -74,6 +74,38 @@ Route::middleware([
             'throttle:6,1,fp-credit-confirm:'
         );
 
+        Route::get(
+            '/credito/misto/estado',
+            [
+                \App\Http\Controllers\TenantCreditRenewalController::class,
+                'partialStatus'
+            ]
+        )->middleware('throttle:30,1,fp-mixed-status:');
+
+        Route::post(
+            '/credito/misto/cotacao',
+            [
+                \App\Http\Controllers\TenantCreditRenewalController::class,
+                'partialQuote'
+            ]
+        )->middleware('throttle:10,1,fp-mixed-quote:');
+
+        Route::post(
+            '/credito/misto/confirmar',
+            [
+                \App\Http\Controllers\TenantCreditRenewalController::class,
+                'partialConfirm'
+            ]
+        )->middleware('throttle:6,1,fp-mixed-confirm:');
+
+        Route::post(
+            '/credito/misto/cancelar',
+            [
+                \App\Http\Controllers\TenantCreditRenewalController::class,
+                'partialCancel'
+            ]
+        )->middleware('throttle:6,1,fp-mixed-cancel:');
+
         Route::post(
             '/cupao/cotacao',
             [SaasRenewalController::class, 'couponQuote']

@@ -228,6 +228,7 @@ class ResolveTenant
             in_array($path, [
                 'api/saas/renovacao',
                 'api/saas/renovacao/historico/creditos',
+                'api/saas/renovacao/credito/misto/estado',
             ], true)
         ) {
             return true;
@@ -241,6 +242,9 @@ class ResolveTenant
                 'api/saas/renovacao/cupao/ativar',
                 'api/saas/renovacao/credito/cotacao',
                 'api/saas/renovacao/credito/confirmar',
+                'api/saas/renovacao/credito/misto/cotacao',
+                'api/saas/renovacao/credito/misto/confirmar',
+                'api/saas/renovacao/credito/misto/cancelar',
             ], true)
         ) {
             return true;

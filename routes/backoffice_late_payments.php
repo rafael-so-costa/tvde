@@ -9,6 +9,47 @@ Route::middleware([
 ])
     ->prefix('backoffice/faturacao/pagamentos-tardios')
     ->group(function (): void {
+
+        Route::get(
+            '/mistos-pendentes',
+            [
+                BackofficeLatePaymentController::class,
+                'mixedQueue'
+            ]
+        )->middleware('throttle:30,1,fp-mixed-queue:');
+
+        Route::post(
+            '/mistos/{id}/cancelar-preparacao',
+            [
+                BackofficeLatePaymentController::class,
+                'cancelPreparedMixed'
+            ]
+        )
+            ->whereUuid('id')
+            ->middleware('throttle:6,1,fp-mixed-cancel-admin:');
+
+
+        Route::post(
+            '/mistos/{id}/encerrar',
+            [
+                BackofficeLatePaymentController::class,
+                'closeIssuedMixed'
+            ]
+        )
+            ->whereUuid('id')
+            ->middleware('throttle:6,1,fp-mixed-close:');
+
+
+        Route::post(
+            '/mistos/{id}/recuperar-sem-referencia',
+            [
+                BackofficeLatePaymentController::class,
+                'recoverMissingMixed'
+            ]
+        )
+            ->whereUuid('id')
+            ->middleware('throttle:6,1,fp-mixed-recovery:');
+
         Route::get(
             '/',
             [BackofficeLatePaymentController::class, 'index']

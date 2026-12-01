@@ -143,12 +143,19 @@ class SaasRenewalService
                 'trial_ends_at' => $subscription->trial_ends_at,
             ],
             'charge' => $charge && $canManage ? [
+                'partial_credit' => data_get(
+                    $charge->metadata,
+                    'credit_settlement.kind'
+                ) === 'partial_credit',
                 'id' => $charge->id,
                 'number' => $charge->number,
                 'total' => $charge->total,
                 'currency' => $charge->currency,
                 'status' => $charge->status,
-                'payment' => $payment ? [
+                'payment' => $payment && data_get(
+                    $charge->metadata,
+                    'credit_settlement.kind'
+                ) !== 'partial_credit' ? [
                     'id' => $payment->id,
                     'status' => $expired
                         ? 'expired'
