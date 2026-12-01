@@ -1,19 +1,43 @@
 <?php
 
+// Commercial features are enabled after integrated settlement validation.
+// Testing and unknown environments remain disabled by default.
+$commercialEnabled = in_array(
+    env('APP_ENV', 'production'),
+    ['local', 'staging', 'production'],
+    true
+);
+
 return [
     'credits' => [
-        'enabled' => false,
-        'spending_enabled' => false,
-        'partial_enabled' => false,
+        'enabled' => filter_var(
+            env('BILLING_CREDITS_ENABLED', $commercialEnabled),
+            FILTER_VALIDATE_BOOL
+        ),
+
+        'spending_enabled' => filter_var(
+            env('BILLING_CREDITS_SPENDING_ENABLED', $commercialEnabled),
+            FILTER_VALIDATE_BOOL
+        ),
+
+        'partial_enabled' => filter_var(
+            env('BILLING_CREDITS_PARTIAL_ENABLED', $commercialEnabled),
+            FILTER_VALIDATE_BOOL
+        ),
     ],
 
     'advance_payments' => [
-        // Only enabled after integrated settlement validation.
-        'enabled' => false,
+        'enabled' => filter_var(
+            env('BILLING_ADVANCE_PAYMENTS_ENABLED', $commercialEnabled),
+            FILTER_VALIDATE_BOOL
+        ),
     ],
 
     'coupons' => [
-        'enabled' => filter_var(env('BILLING_COUPONS_ENABLED', false), FILTER_VALIDATE_BOOL),
+        'enabled' => filter_var(
+            env('BILLING_COUPONS_ENABLED', $commercialEnabled),
+            FILTER_VALIDATE_BOOL
+        ),
     ],
     'payment_due_days' => (int) env(
         'BILLING_PAYMENT_DUE_DAYS',
