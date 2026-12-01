@@ -292,6 +292,8 @@ jobs:
             exit 1
           fi
 
+          python3 .github/scripts/ensure-ftps-dirs.py
+
           cat > deploy.lftp <<'EOF'
           set cmd:fail-exit yes
           set ftp:ssl-force true
@@ -310,7 +312,7 @@ jobs:
           if [ "$FILES_CHANGED" = "true" ] && [ -d deploy-incremental ]; then
             while IFS= read -r LOCAL; do
               REMOTE="${LOCAL#deploy-incremental/}"
-              DIR="$(dirname "$REMOTE")"
+
 
               ESC_LOCAL="${LOCAL//\\/\\\\}"
               ESC_LOCAL="${ESC_LOCAL//\"/\\\"}"
@@ -318,10 +320,9 @@ jobs:
               ESC_REMOTE="${REMOTE//\\/\\\\}"
               ESC_REMOTE="${ESC_REMOTE//\"/\\\"}"
 
-              ESC_DIR="${DIR//\\/\\\\}"
-              ESC_DIR="${ESC_DIR//\"/\\\"}"
 
-              printf 'mkdir -p "%s"\n' "$ESC_DIR" >> deploy.lftp
+
+
               printf 'put "%s" -o "%s"\n' "$ESC_LOCAL" "$ESC_REMOTE" >> deploy.lftp
             done < <(find deploy-incremental -type f -print | sort)
           fi
