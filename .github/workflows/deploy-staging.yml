@@ -95,6 +95,73 @@ jobs:
           echo "Execute manualmente o workflow Deploy FrotaPro Staging para gerar o pacote completo."
           exit 1
 
+      - name: Diagnosticar autenticacao FTPS
+        if: steps.changes.outputs.deploy == 'true' || steps.changes.outputs.frontend == 'true'
+        shell: bash
+        env:
+          FTP_SERVER: ${{ secrets.FROTAPRO_FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FROTAPRO_FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FROTAPRO_FTP_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PYTHON'
+          import os
+          import ssl
+          import ftplib
+          import re
+
+          host = os.environ.get('FTP_SERVER', '')
+          user = os.environ.get('FTP_USERNAME', '')
+          password = os.environ.get('FTP_PASSWORD', '')
+
+          if host != 'cpanel170.dnscpanel.com' or user != 'frotapro@estaqui.online' or not password:
+              raise SystemExit('::error::FTPS_SECRET_CONFIGURATION_FAIL')
+
+          if '\r' in password or '\n' in password:
+              raise SystemExit('::error::FTPS_SECRET_INVALID_LINE_BREAK')
+
+          print('FTPS_SECRET_CONFIGURATION_PASS', flush=True)
+
+          phase = 'CONNECT'
+          ftp = ftplib.FTP_TLS(
+              context=ssl.create_default_context(),
+              timeout=20
+          )
+
+          try:
+              ftp.connect(host, 21)
+
+              phase = 'TLS'
+              ftp.auth()
+              print('FTPS_TLS_PASS', flush=True)
+
+              phase = 'LOGIN'
+              ftp.login(user, password)
+              print('FTPS_PYTHON_LOGIN_PASS', flush=True)
+
+              phase = 'DIRECTORY'
+              ftp.prot_p()
+              ftp.cwd('core/bootstrap/cache')
+              print('FTPS_PYTHON_DIRECTORY_PASS', flush=True)
+
+          except Exception as exc:
+              code = re.match(r'^\d{3}', str(exc))
+
+              print(
+                  f'::error::FTPS_{phase}_FAIL '
+                  f'{type(exc).__name__} '
+                  f'{code.group(0) if code else ""}',
+                  flush=True
+              )
+
+              raise SystemExit(1) from None
+
+          finally:
+              ftp.close()
+
+          PYTHON
+
       - name: Configurar Node
         if: steps.changes.outputs.frontend == 'true'
         uses: actions/setup-node@v7
@@ -236,6 +303,8 @@ jobs:
           set net:reconnect-interval-base 5
           set net:reconnect-interval-max 30
           set xfer:clobber true
+          cls -1 core/bootstrap/cache
+          echo FTPS_LFTP_READONLY_PASS
           EOF
 
           if [ "$FILES_CHANGED" = "true" ] && [ -d deploy-incremental ]; then
@@ -275,7 +344,7 @@ jobs:
 
           echo 'bye' >> deploy.lftp
 
-          lftp -u "$FTP_USERNAME","$FTP_PASSWORD" "ftp://$FTP_SERVER:21" < deploy.lftp
+          LFTP_PASSWORD="$FTP_PASSWORD" lftp --norc -u "$FTP_USERNAME" --env-password "ftp://$FTP_SERVER:21" < deploy.lftp
 
       - name: Avisar sobre migrations
         if: steps.changes.outputs.migrations == 'true'
