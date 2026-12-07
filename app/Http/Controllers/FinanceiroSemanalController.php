@@ -130,6 +130,55 @@ final class FinanceiroSemanalController extends Controller
         ], 201);
     }
 
+    public function atualizarRubrica(
+        Request $request,
+        string $rubricaId
+    ): JsonResponse {
+        $this->somente($request, [
+            'nome',
+            'ordem',
+            'ativo',
+        ]);
+
+        $dados = $request->validate([
+            'nome' => [
+                'sometimes',
+                'required',
+                'string',
+                'max:120',
+            ],
+            'ordem' => [
+                'sometimes',
+                'required',
+                'integer',
+                'between:0,9999',
+            ],
+            'ativo' => [
+                'sometimes',
+                'required',
+                'boolean',
+            ],
+        ]);
+
+        if (array_key_exists('nome', $dados)) {
+            $dados['nome'] = trim($dados['nome']);
+
+            if ($dados['nome'] === '') {
+                throw ValidationException::withMessages([
+                    'nome' => 'Indique a designacao da rubrica.',
+                ]);
+            }
+        }
+
+        return response()->json([
+            'data' => $this->service->atualizarRubrica(
+                $this->tenantId(),
+                $rubricaId,
+                $dados
+            ),
+        ]);
+    }
+
     public function itens(
         Request $request,
         string $semanaId
@@ -168,8 +217,10 @@ final class FinanceiroSemanalController extends Controller
             'rubrica_id',
             'valor',
             'descricao',
+            'detalhes',
             'data_referencia',
             'chave_idempotencia',
+            'regularizacao',
         ]);
 
         $dados = $request->validate([
@@ -186,15 +237,25 @@ final class FinanceiroSemanalController extends Controller
                 'string',
                 'regex:/^\d{1,13}(?:\.\d{1,2})?$/D',
             ],
-            'descricao' => [
-                'required',
-                'string',
-                'min:1',
-                'max:255',
-            ],
+            'descricao' => ['sometimes', 'nullable', 'string', 'max:255'],
+            ...$this->regrasDetalhes(),
             'data_referencia' => [
                 'required',
                 'date_format:Y-m-d',
+            ],
+            'regularizacao' => [
+                'sometimes', 'required',
+                'array:data_origem,motivo',
+                'required_array_keys:data_origem,motivo',
+            ],
+            'regularizacao.data_origem' => [
+                'required_with:regularizacao',
+                'date_format:Y-m-d',
+            ],
+            'regularizacao.motivo' => [
+                'required_with:regularizacao',
+                'string',
+                'max:2000',
             ],
             'chave_idempotencia' => [
                 'sometimes',
@@ -225,6 +286,7 @@ final class FinanceiroSemanalController extends Controller
         $this->somente($request, [
             'valor',
             'descricao',
+            'detalhes',
             'data_referencia',
         ]);
 
@@ -242,13 +304,8 @@ final class FinanceiroSemanalController extends Controller
                 'string',
                 'regex:/^\d{1,13}(?:\.\d{1,2})?$/D',
             ],
-            'descricao' => [
-                'sometimes',
-                'required',
-                'string',
-                'min:1',
-                'max:255',
-            ],
+            'descricao' => ['sometimes', 'nullable', 'string', 'max:255'],
+            ...$this->regrasDetalhes(),
             'data_referencia' => [
                 'sometimes',
                 'required',
@@ -281,6 +338,71 @@ final class FinanceiroSemanalController extends Controller
 
         return response()->json([
             'data' => $motoristas,
+        ]);
+    }
+
+    private function regrasDetalhes(): array
+    {
+        return [
+            'detalhes' => ['sometimes', 'nullable', 'array:observacoes,referencia_documental,prestacao'],
+            'detalhes.observacoes' => ['nullable', 'string', 'max:2000'],
+            'detalhes.referencia_documental' => ['nullable', 'string', 'max:120'],
+            'detalhes.prestacao' => ['nullable', 'array:numero,quantidade,valor_total', 'required_array_keys:numero,quantidade,valor_total'],
+            'detalhes.prestacao.numero' => ['required_with:detalhes.prestacao', 'integer', 'min:1', 'max:2147483647'],
+            'detalhes.prestacao.quantidade' => ['required_with:detalhes.prestacao', 'integer', 'min:1', 'max:2147483647'],
+            'detalhes.prestacao.valor_total' => ['required_with:detalhes.prestacao', 'string', 'regex:/^\d{1,13}(?:\.\d{1,2})?$/D'],
+        ];
+    }
+
+    public function alterarConferencia(
+        Request $request,
+        string $semanaId
+    ): JsonResponse {
+        $this->somente($request, ['acao', 'motivo']);
+
+        $dados = $request->validate([
+            'acao' => ['required', Rule::in(['iniciar', 'devolver', 'validar', 'fechar', 'reverter_validacao'])],
+            'motivo' => ['nullable', 'required_if:acao,devolver,reverter_validacao', 'string', 'max:2000'],
+        ]);
+
+        return response()->json([
+            'data' => $this->service->alterarConferencia(
+                $this->tenantId(),
+                $semanaId,
+                $dados['acao'],
+                $dados['motivo'] ?? null,
+                $request->user()?->id
+            ),
+        ]);
+    }
+
+    public function historicoSemana(string $semanaId): JsonResponse
+    {
+        return response()->json([
+            'data' => $this->service->historicoSemana(
+                $this->tenantId(),
+                $semanaId
+            ),
+        ]);
+    }
+
+    public function anularItem(
+        Request $request,
+        string $itemId
+    ): JsonResponse {
+        $this->somente($request, ['motivo']);
+
+        $dados = $request->validate([
+            'motivo' => ['required', 'string', 'max:2000'],
+        ]);
+
+        return response()->json([
+            'data' => $this->service->anularItem(
+                $this->tenantId(),
+                $itemId,
+                $dados['motivo'],
+                $request->user()?->id
+            ),
         ]);
     }
 

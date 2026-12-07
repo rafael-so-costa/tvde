@@ -12,6 +12,8 @@ use App\Models\Declaracao;
 use App\Models\Empresa;
 use App\Models\Fornecedor;
 use App\Models\Funcionario;
+use App\Models\FinanceiroConta;
+use App\Models\FinanceiroRubrica;
 use App\Models\Manutencao;
 use App\Models\ManutencaoAprovacao;
 use App\Models\ManutencaoDocumento;
@@ -96,6 +98,7 @@ class AuditService
             'recibos_verdes' => 'Recibos verdes',
             'registos_criminais' => 'Registos criminais',
             'helpdesk' => 'Helpdesk',
+            'financeiro' => 'Financeiro',
         ];
     }
 
@@ -124,7 +127,14 @@ class AuditService
             return;
         }
 
-        if (!$this->tableReady()) {
+        if (($model instanceof FinanceiroRubrica || $model instanceof FinanceiroConta)) {
+            abort_unless(
+                $model->getConnection() === (new AuditLog())->getConnection()
+                && $model->getConnection()->getSchemaBuilder()->hasTable('audit_logs'),
+                503,
+                'A auditoria financeira não está disponível.'
+            );
+        } elseif (!$this->tableReady()) {
             return;
         }
 
@@ -133,6 +143,7 @@ class AuditService
         );
 
         if (!$tenantId) {
+            abort_if(($model instanceof FinanceiroRubrica || $model instanceof FinanceiroConta), 503);
             return;
         }
 
@@ -168,7 +179,7 @@ class AuditService
                 $model
             );
 
-        AuditLog::query()->create([
+        $log = AuditLog::query()->create([
             'tenant_id' => $tenantId,
 
             'actor_user_id' =>
@@ -235,6 +246,10 @@ class AuditService
                 )
                 : null,
         ]);
+
+        if (($model instanceof FinanceiroRubrica || $model instanceof FinanceiroConta)) {
+            abort_unless($log->wasRecentlyCreated, 503);
+        }
     }
 
     public function paginate(
@@ -768,6 +783,10 @@ class AuditService
             HelpdeskTicket::class
             => 'helpdesk',
 
+            FinanceiroConta::class,
+            FinanceiroRubrica::class
+            => 'financeiro',
+
             default => null,
         };
     }
@@ -808,6 +827,28 @@ class AuditService
         Model $model,
         string $action
     ): array {
+        if (($model instanceof FinanceiroRubrica || $model instanceof FinanceiroConta)) {
+            $fields = $model instanceof FinanceiroConta
+                ? ['empresa_id', 'nome', 'tipo', 'moeda', 'saldo_inicial', 'ativo']
+                : ['codigo', 'nome', 'natureza', 'ordem', 'ativo'];
+
+            if ($action === 'created') {
+                // Ler também os valores por omissão da base de dados.
+                $saved = $model->fresh();
+                abort_unless($saved !== null, 503);
+                return [null, $saved->only($fields)];
+            }
+
+            if ($action === 'updated') {
+                $old = [];
+                $new = [];
+                foreach (array_intersect($fields, array_keys($model->getChanges())) as $field) {
+                    $old[$field] = $model->getOriginal($field);
+                    $new[$field] = $model->getAttribute($field);
+                }
+                return [$old ?: null, $new ?: null];
+            }
+        }
         if (
             $action === 'created'
         ) {

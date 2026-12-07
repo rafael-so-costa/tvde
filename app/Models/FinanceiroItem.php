@@ -19,6 +19,7 @@ class FinanceiroItem extends Model
         'rubrica_id',
         'valor',
         'descricao',
+        'detalhes',
         'data_referencia',
         'origem_tipo',
         'origem_fornecedor',
@@ -30,6 +31,7 @@ class FinanceiroItem extends Model
     {
         return [
             'valor' => 'decimal:2',
+            'detalhes' => 'array',
             'data_referencia' => 'date:Y-m-d',
             'validado_em' => 'datetime',
         ];

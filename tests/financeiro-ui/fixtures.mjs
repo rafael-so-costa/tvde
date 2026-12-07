@@ -1,6 +1,7 @@
 export async function configurarApi(context, origin, nivel = "visualizar") {
     const erros = [];
     const escritas = [];
+    const eventos = [];
 
     const tenant = {
         id: "tenant-teste",
@@ -65,6 +66,16 @@ export async function configurarApi(context, origin, nivel = "visualizar") {
         },
     ];
 
+    rubricas.forEach((r, index) => {
+        r.codigo ??= r.id;
+        r.ordem ??= index;
+    });
+
+    const rubricaResposta = r => ({
+        ...r,
+        tem_movimentos: itens.some(i => i.rubrica_id === r.id),
+    });
+
     await context.route("**/*", async route => {
         const request = route.request();
         const url = new URL(request.url());
@@ -99,6 +110,227 @@ export async function configurarApi(context, origin, nivel = "visualizar") {
             }
 
             const dados = request.postDataJSON();
+
+            if (
+                method === "POST" &&
+                p === "/api/financeiro/rubricas"
+            ) {
+                if (
+                    typeof dados.nome !== "string" ||
+                    !dados.nome.trim() ||
+                    dados.nome.length > 120 ||
+                    !/^[a-z][a-z0-9_]{1,62}$/.test(dados.codigo) ||
+                    !["credito", "desconto"].includes(dados.natureza) ||
+                    !Number.isInteger(dados.ordem) ||
+                    dados.ordem < 0 ||
+                    dados.ordem > 9999 ||
+                    rubricas.some(r => r.codigo === dados.codigo)
+                ) {
+                    return answer({
+                        message: "Rubrica invalida ou duplicada.",
+                    }, 422);
+                }
+
+                const rubrica = {
+                    id: "rubrica-nova-" + (rubricas.length + 1),
+                    codigo: dados.codigo,
+                    nome: dados.nome,
+                    natureza: dados.natureza,
+                    ordem: dados.ordem,
+                    ativo: true,
+                };
+
+                rubricas.push(rubrica);
+
+                return answer({
+                    data: rubricaResposta(rubrica),
+                }, 201);
+            }
+
+            const rubricaMatch = p.match(
+                /^\/api\/financeiro\/rubricas\/([^/]+)$/
+            );
+
+            if (method === "PATCH" && rubricaMatch) {
+                const rubrica = rubricas.find(
+                    r => r.id === rubricaMatch[1]
+                );
+
+                if (!rubrica) {
+                    return answer({}, 404);
+                }
+
+                const campos = Object.keys(dados);
+
+                if (
+                    !campos.length ||
+                    campos.some(c =>
+                        !["nome", "ordem", "ativo"].includes(c)
+                    )
+                ) {
+                    return answer({}, 422);
+                }
+
+                if ("nome" in dados && (
+                    typeof dados.nome !== "string" ||
+                    !dados.nome.trim() ||
+                    dados.nome.length > 120 ||
+                    (
+                        dados.nome !== rubrica.nome &&
+                        rubricaResposta(rubrica).tem_movimentos
+                    )
+                )) {
+                    return answer({}, 422);
+                }
+
+                if ("ordem" in dados && (
+                    !Number.isInteger(dados.ordem) ||
+                    dados.ordem < 0 ||
+                    dados.ordem > 9999
+                )) {
+                    return answer({}, 422);
+                }
+
+                if ("ativo" in dados && typeof dados.ativo !== "boolean") {
+                    return answer({}, 422);
+                }
+
+                Object.assign(rubrica, dados);
+
+                return answer({
+                    data: rubricaResposta(rubrica),
+                });
+            }
+
+            const conferencia = p.match(
+                /^\/api\/financeiro\/semanas\/([^/]+)\/conferencia$/
+            );
+
+            if (method === "POST" && conferencia) {
+                const semana = semanas.find(
+                    s => s.id === conferencia[1]
+                );
+
+                if (!semana) return answer({}, 404);
+
+                const anterior = semana.estado;
+                const motivo = String(dados.motivo ?? "").trim();
+
+                if (
+                    dados.acao === "iniciar" &&
+                    anterior === "aberta"
+                ) {
+                    semana.estado = "em_conferencia";
+                } else if (
+                    dados.acao === "devolver" &&
+                    anterior === "em_conferencia" &&
+                    motivo
+                ) {
+                    semana.estado = "aberta";
+                } else if (
+                    dados.acao === "validar" &&
+                    anterior === "em_conferencia"
+                ) {
+                    const movimentos = itens.filter(
+                        i => i.semana_id === semana.id
+                    );
+
+                    if (
+                        !movimentos.length ||
+                        movimentos.some(i =>
+                            !["pendente", "anulado"].includes(i.estado)
+                        )
+                    ) {
+                        return answer({}, 422);
+                    }
+
+                    semana.estado = "validada";
+                    semana.validada_em = new Date().toISOString();
+
+                    for (const item of movimentos) {
+                        if (item.estado === "pendente") {
+                            item.estado = "validado";
+                        }
+                    }
+
+                } else if (
+                    dados.acao === "reverter_validacao" &&
+                    anterior === "validada" &&
+                    motivo
+                ) {
+                    semana.estado = "em_conferencia";
+                    semana.validada_em = null;
+
+                    for (const item of itens) {
+                        if (
+                            item.semana_id === semana.id &&
+                            item.estado === "validado"
+                        ) {
+                            item.estado = "pendente";
+                        }
+                    }
+
+                } else if (
+                    dados.acao === "fechar" &&
+                    anterior === "validada"
+                ) {
+                    semana.estado = "fechada";
+                    semana.fechada_em = new Date().toISOString();
+
+                } else {
+                    return answer({}, 422);
+                }
+
+                eventos.unshift({
+                    id: `evento-${eventos.length + 1}`,
+                    semana_id: semana.id,
+                    acao: {
+                        iniciar: "conferencia_iniciada",
+                        devolver: "devolvida_edicao",
+                        validar: "semana_validada",
+                        fechar: "semana_fechada",
+                        reverter_validacao: "validacao_revertida",
+                    }[dados.acao],
+                    estado_anterior: anterior,
+                    estado_novo: semana.estado,
+                    motivo: motivo || null,
+                    user_id: "user-teste",
+                    created_at: new Date().toISOString(),
+                });
+
+                return answer({ data: semana });
+            }
+
+            const anular = p.match(
+                /^\/api\/financeiro\/itens\/([^/]+)\/anular$/
+            );
+
+            if (method === "POST" && anular) {
+                const item = itens.find(
+                    i => i.id === anular[1]
+                );
+
+                if (!item) return answer({}, 404);
+
+                const semana = semanas.find(
+                    s => s.id === item.semana_id
+                );
+
+                if (
+                    !["aberta", "em_conferencia"].includes(
+                        semana?.estado
+                    ) ||
+                    item.estado !== "pendente" ||
+                    item.origem_tipo !== "manual" ||
+                    !String(dados.motivo ?? "").trim()
+                ) {
+                    return answer({}, 422);
+                }
+
+                item.estado = "anulado";
+
+                return answer({ data: item });
+            }
 
             const criar = p.match(
                 /^\/api\/financeiro\/semanas\/([^/]+)\/itens$/
@@ -164,7 +396,7 @@ export async function configurarApi(context, origin, nivel = "visualizar") {
                 );
 
                 if (
-                    semana?.estado !== "aberta" ||
+                    !["aberta", "em_conferencia"].includes(semana?.estado) ||
                     item.estado !== "pendente" ||
                     item.origem_tipo !== "manual"
                 ) {
@@ -173,6 +405,9 @@ export async function configurarApi(context, origin, nivel = "visualizar") {
 
                 item.valor = Number(dados.valor).toFixed(2);
                 item.descricao = dados.descricao;
+                if (Object.hasOwn(dados, "detalhes")) {
+                    item.detalhes = dados.detalhes;
+                }
                 item.data_referencia = dados.data_referencia;
 
                 return answer({ data: item });
@@ -210,7 +445,17 @@ export async function configurarApi(context, origin, nivel = "visualizar") {
                 return answer({ data: motoristas });
 
             case "/api/financeiro/rubricas":
-                return answer({ data: rubricas });
+                return answer({
+                    data: rubricas
+                        .filter(r =>
+                            !url.searchParams.get("natureza") ||
+                            r.natureza === url.searchParams.get("natureza")
+                        )
+                        .slice()
+                        .sort((a, b) => a.ordem - b.ordem ||
+                            a.nome.localeCompare(b.nome, "pt-PT"))
+                        .map(rubricaResposta),
+                });
 
             case "/api/financeiro/semanas":
                 return answer({
@@ -218,6 +463,101 @@ export async function configurarApi(context, origin, nivel = "visualizar") {
                         String(s.ano_iso) === url.searchParams.get("ano")
                     ),
                 });
+        }
+
+        const historico = p.match(
+            /^\/api\/financeiro\/semanas\/([^/]+)\/historico$/
+        );
+
+        if (method === "GET" && historico) {
+            const semana = semanas.find(
+                s => s.id === historico[1]
+            );
+
+            if (!semana) return answer({}, 404);
+
+            return answer({
+                data: eventos.filter(
+                    e => e.semana_id === semana.id
+                ),
+            });
+        }
+
+        const resumoMatch = p.match(
+            /^\/api\/financeiro\/semanas\/([^/]+)\/resumo$/
+        );
+
+        if (resumoMatch) {
+            const semana = semanas.find(
+                s => s.id === resumoMatch[1]
+            );
+
+            if (!semana) return answer({}, 404);
+
+            const cents = valor => {
+                const [a, b = ""] = String(valor).split(".");
+                return BigInt(a) * 100n + BigInt(b.padEnd(2, "0"));
+            };
+
+            const format = valor => {
+                const negative = valor < 0n;
+                const n = negative ? -valor : valor;
+
+                return `${negative ? "-" : ""}${n / 100n}.${String(n % 100n).padStart(2, "0")}`;
+            };
+
+            let totalCreditos = 0n;
+            let totalDescontos = 0n;
+
+            const linhas = motoristas.flatMap(m => {
+                const movimentos = itens.filter(i =>
+                    i.semana_id === semana.id &&
+                    i.motorista_id === m.id
+                );
+
+                if (!movimentos.length) return [];
+
+                let creditos = 0n;
+                let descontos = 0n;
+
+                for (const i of movimentos) {
+                    if (i.estado === "anulado") continue;
+
+                    const r = rubricas.find(r => r.id === i.rubrica_id);
+
+                    if (r?.natureza === "credito") {
+                        creditos += cents(i.valor);
+                    } else if (r?.natureza === "desconto") {
+                        descontos += cents(i.valor);
+                    }
+                }
+
+                totalCreditos += creditos;
+                totalDescontos += descontos;
+
+                return [{
+                    apuramento_id: `${semana.id}-${m.id}`,
+                    motorista_id: m.id,
+                    motorista_nome: m.nome_completo,
+                    creditos: format(creditos),
+                    descontos: format(descontos),
+                    saldo: format(creditos - descontos),
+                }];
+            });
+
+            return answer({
+                semana,
+                totais: {
+                    creditos: format(totalCreditos),
+                    descontos: format(totalDescontos),
+                    saldo: format(totalCreditos - totalDescontos),
+                },
+                motoristas: linhas,
+                provisorio: !(
+                    semana.validada_em &&
+                    ["validada", "fechada"].includes(semana.estado)
+                ),
+            });
         }
 
         const match = p.match(
@@ -249,5 +589,5 @@ export async function configurarApi(context, origin, nivel = "visualizar") {
         return answer({}, 404);
     });
 
-    return { erros, escritas, semanas, rubricas, motoristas, itens };
+    return { erros, escritas, semanas, rubricas, motoristas, itens, eventos };
 }

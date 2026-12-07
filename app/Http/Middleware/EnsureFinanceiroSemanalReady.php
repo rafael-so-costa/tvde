@@ -16,6 +16,7 @@ final class EnsureFinanceiroSemanalReady
             '2026_11_22_230001_create_financeiro_tenant_tables',
             '2026_11_22_230002_create_financeiro_semanal_tables',
             '2026_11_23_220001_create_financeiro_item_eventos_table',
+            '2026_12_01_230001_add_detalhes_to_financeiro_itens',
         ];
 
         if (!Schema::hasTable('migrations') ||
