@@ -18,6 +18,15 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->statefulApi();
 
+        // O alojamento põe um proxy local à frente da aplicação. Sem isto,
+        // $request->ip() devolve sempre 127.0.0.1 e os limites de login e de
+        // expediente por IP passam a valer para todos os utilizadores em conjunto.
+        // Só se confia no proxy local e só no cabeçalho X-Forwarded-For.
+        $middleware->trustProxies(
+            at: ['127.0.0.1', '::1'],
+            headers: Request::HEADER_X_FORWARDED_FOR,
+        );
+
         $middleware->redirectGuestsTo(
             fn(Request $request) => route('login')
         );
