@@ -20,7 +20,33 @@ import {
 } from "react-router-dom";
 
 import api from "../lib/api";
+import axios from "axios";
 import { isSaasQuotaError } from "../lib/useSaasQuota";
+
+function apiErrorMessage(error: unknown, fallback: string): string {
+    if (!axios.isAxiosError(error) || !error.response) {
+        return fallback;
+    }
+
+    const status = error.response.status;
+    const data = error.response.data as
+        | { message?: string; errors?: Record<string, string[]> }
+        | undefined;
+
+    if (status === 429) {
+        return "Demasiadas tentativas. Aguarde um minuto e tente novamente.";
+    }
+
+    if (status >= 500) {
+        return "Erro no servidor. Tente novamente dentro de instantes.";
+    }
+
+    const firstValidation = data?.errors
+        ? ([] as string[]).concat(...Object.values(data.errors))[0]
+        : undefined;
+
+    return firstValidation ?? data?.message ?? fallback;
+}
 
 export default function FuncionarioInvitePage(){
     const {token}=useParams();
@@ -100,7 +126,7 @@ export default function FuncionarioInvitePage(){
                     </h1>
 
                     <p className="mt-2 text-sm text-slate-500">
-                        O convite pode ter expirado, sido revogado ou já utilizado.
+                        {apiErrorMessage(query.error, "O convite pode ter expirado, sido revogado ou já utilizado.")}
                     </p>
                 </div>
             </div>
@@ -203,7 +229,7 @@ export default function FuncionarioInvitePage(){
                     <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
                         {isSaasQuotaError(mutation.error, "utilizadores")
                             ? "A organização atingiu o limite de utilizadores do plano. Contacte o administrador e tente novamente quando existir uma vaga."
-                            : "Não foi possível ativar a conta. Confirme os dados ou solicite um novo convite."}
+                            : apiErrorMessage(mutation.error, "Não foi possível ativar a conta. Confirme os dados ou solicite um novo convite.")}
                     </div>
                 )}
 
