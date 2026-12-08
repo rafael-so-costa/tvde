@@ -1,0 +1,37 @@
+name: Auditoria de dependencias
+
+# Semanal, manual e quando os ficheiros lock mudam.
+# Nao faz parte do deploy: fica vermelho quando ha avisos novos.
+on:
+  schedule:
+    - cron: "43 7 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - composer.lock
+      - package-lock.json
+
+permissions:
+  contents: read
+
+jobs:
+  composer:
+    name: composer audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          coverage: none
+      - run: composer audit --locked --no-interaction --abandoned=report
+
+  npm:
+    name: npm audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - run: npm audit --omit=dev
