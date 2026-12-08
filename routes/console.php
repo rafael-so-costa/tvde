@@ -15,32 +15,27 @@ Artisan::command(
     'Display an inspiring quote'
 );
 
-Schedule::command(
-    'alerts:evaluate'
-)
+Schedule::call(fn () => Artisan::call('alerts:evaluate'))
+    ->name('alerts:evaluate')
     ->hourly()
     ->withoutOverlapping(30);
 
-Schedule::command(
-    'alerts:digests'
-)
+Schedule::call(fn () => Artisan::call('alerts:digests'))
+    ->name('alerts:digests')
     ->hourly()
     ->withoutOverlapping(30);
 
-Schedule::command(
-    'nif:batches:process'
-)
+Schedule::call(fn () => Artisan::call('nif:batches:process'))
+    ->name('nif:batches:process')
     ->everyMinute()
     ->withoutOverlapping(15);
 
-Schedule::command(
-    'ads:sync-statuses'
-)
+Schedule::call(fn () => Artisan::call('ads:sync-statuses'))
+    ->name('ads:sync-statuses')
     ->everyMinute()
     ->withoutOverlapping(5);
-Schedule::command(
-    'notifications:sync'
-)
+Schedule::call(fn () => Artisan::call('notifications:sync'))
+    ->name('notifications:sync')
     ->everyMinute()
     ->withoutOverlapping(5);
 
@@ -87,9 +82,8 @@ Artisan::command(
     'Reconcilia pagamentos Multibanco pendentes com a Ifthenpay.'
 );
 
-Schedule::command(
-    'billing:ifthenpay-reconcile'
-)
+Schedule::call(fn () => Artisan::call('billing:ifthenpay-reconcile'))
+    ->name('billing:ifthenpay-reconcile')
     ->everyTenMinutes()
     ->withoutOverlapping(10);
 
@@ -121,8 +115,7 @@ Artisan::command(
     'Verifica na Ifthenpay pagamentos de referências expiradas e sinaliza regularização financeira.'
 );
 
-Schedule::command(
-    'billing:ifthenpay-late-reconcile'
-)
+Schedule::call(fn () => Artisan::call('billing:ifthenpay-late-reconcile'))
+    ->name('billing:ifthenpay-late-reconcile')
     ->everyTenMinutes()
     ->withoutOverlapping(10);
