@@ -15,8 +15,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  ci:
+    name: Verificacao (CI)
+    uses: ./.github/workflows/ci.yml
+
   incremental:
     name: Deploy incremental
+    needs: ci
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -365,6 +370,7 @@ jobs:
 
   full:
     name: Gerar pacote completo
+    needs: ci
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 120
