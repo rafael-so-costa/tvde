@@ -12,7 +12,6 @@ fi
 
 gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-staging.yml/runs" \
   -f branch=main \
-  -f event=push \
   -f status=success \
   -F per_page=100 \
   --jq '.workflow_runs[] | [.id, .head_sha] | @tsv' > successful-runs.tsv
