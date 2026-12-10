@@ -3,7 +3,6 @@
 namespace App\Services;
 
 use App\Models\Tenant;
-use RuntimeException;
 
 class TenantContext
 {
@@ -36,7 +35,7 @@ class TenantContext
     public function requireId(): string
     {
         if (!$this->tenantId) {
-            throw new RuntimeException('Nenhum tenant definido no contexto atual.');
+            abort(403, "Selecione uma organiza\u{00e7}\u{00e3}o para aceder a este recurso.");
         }
 
         return $this->tenantId;
