@@ -1,0 +1,108 @@
+name: Testes MariaDB
+
+# Os testes normais correm em SQLite em memoria; o alojamento usa MariaDB.
+# Este workflow corre a parte financeira e de faturacao numa base MariaDB
+# real. E informativo (continue-on-error) ate os testes so-SQLite serem
+# adaptados (B05 / FIN.14).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, ci-mariadb]
+    paths:
+      - "app/**"
+      - "config/**"
+      - "database/**"
+      - "routes/**"
+      - "tests/**"
+      - "composer.lock"
+      - ".github/workflows/mariadb.yml"
+  pull_request:
+    paths:
+      - "app/**"
+      - "config/**"
+      - "database/**"
+      - "routes/**"
+      - "tests/**"
+      - "composer.lock"
+      - ".github/workflows/mariadb.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mariadb-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mariadb:
+    name: Financeiro em MariaDB
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+
+    services:
+      mariadb:
+        # Usar a mesma versao do alojamento (cPanel > MySQL Databases).
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: frotapro_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      DB_CONNECTION: mariadb
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_DATABASE: frotapro_test
+      DB_USERNAME: root
+      DB_PASSWORD: root
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Configurar PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: mbstring, pdo_mysql, bcmath, intl, gd, zip
+          coverage: none
+
+      - name: Instalar dependencias PHP
+        run: composer install --prefer-dist --no-interaction --no-progress
+
+      - name: Preparar aplicacao
+        run: |
+          cp .env.example .env
+          php artisan key:generate --no-interaction
+
+      - name: Versao do servidor
+        run: |
+          php -r '$p = new PDO("mysql:host=127.0.0.1;port=3306", "root", "root"); echo $p->query("select version()")->fetchColumn(), PHP_EOL;'
+
+      - name: Migrar do zero
+        run: php artisan migrate:fresh --force --no-interaction
+
+      - name: Testes financeiros e de faturacao
+        run: |
+          set +e
+          php artisan test --no-ansi --filter='Financeiro|Billing|Coupon|Ifthenpay|Renewal|Credit|Advance|LatePayment' 2>&1 | tee test.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Resumo
+        if: always()
+        run: |
+          {
+            echo '### Testes em MariaDB'
+            echo
+            echo '```'
+            grep -E ' FAILED |Tests:|Duration:' test.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
