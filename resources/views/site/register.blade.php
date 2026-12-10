@@ -550,7 +550,7 @@ $initialStep = $legalErrors
 </div>
 
 
-<script>
+<script nonce="{{ $cspNonce ?? null }}">
     document.addEventListener('DOMContentLoaded', () => {
         const form = document.getElementById('saas-register-form');
 

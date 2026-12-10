@@ -91,7 +91,7 @@
         </div>
     </div>
 
-    <script>
+    <script nonce="{{ $cspNonce ?? null }}">
         (() => {
             const key = 'frotapro_cookie_consent_v1';
             const banner = document.getElementById('cookie-consent');

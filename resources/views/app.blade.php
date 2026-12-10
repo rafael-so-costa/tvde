@@ -89,7 +89,7 @@
     @endif
     @viteReactRefresh
     @vite(['resources/css/app.css','resources/js/main.tsx'])
-    <script>
+    <script nonce="{{ $cspNonce ?? null }}">
         window.__FROTAPRO__ = @json([
             'basePath' => config('app.web_base_path') ? : '',
         ]);
