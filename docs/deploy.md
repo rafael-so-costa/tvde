@@ -85,3 +85,33 @@ publica o frontend.
 - Antes de um deploy completo, fazer cópia de segurança do `core/` e guardá-la FORA do `public_html` (contém o `.env`). Nunca deixar ZIPs de backup ou de deploy na pasta do site; apagar o `frotapro-staging.zip` logo depois de extrair.
 - Preferir o deploy incremental (ficheiro a ficheiro, enviado pelo GitHub Actions a cada push para a `main`). O pacote completo só é preciso quando o `composer.json` ou o `composer.lock` mudam.
 - A configuração em cache pode ficar desatualizada face ao código novo (por exemplo `SECURITY_CSP_MODE`). Atualizá-la só depois de esclarecer o B24.
+
+## Aplicar migrações neste alojamento
+
+O alojamento não tem SSH e a base de dados é a online (não há base
+local). As migrações correm no computador de desenvolvimento, ligado
+à base online; o deploy só envia os ficheiros e não as executa.
+
+1. Se a migração altera ou apaga dados, exportar a base antes
+   (cPanel, phpMyAdmin, Exportar).
+2. `php artisan migrate:status` para ver o que falta.
+3. `php artisan migrate --pretend` para ver o SQL que vai correr.
+4. `php artisan migrate`.
+5. Só depois publicar o código que usa as tabelas ou colunas novas.
+6. `php artisan migrate:status` sem pendentes e abrir a página afetada.
+
+Se a ligação falhar, ver se o IP atual está autorizado no cPanel
+(MySQL Remoto).
+
+Nunca correr contra a base online: `migrate:fresh`, `migrate:refresh`,
+`migrate:reset`, `db:wipe` e `db:seed`. Os testes usam SQLite em
+memória (`phpunit.xml`) e nunca devem apontar para a base online.
+
+As migrações devem ser aditivas (tabelas ou colunas novas, nulas ou
+com valor por omissão), para o código antigo continuar a funcionar
+entre aplicar a migração e publicar o código. O CI corre
+`migrate:fresh` em MariaDB 10.11 (workflow Testes MariaDB), o mesmo
+motor do alojamento, mas numa base vazia: não substitui o `--pretend`.
+
+Reverter: `php artisan migrate:rollback` só quando o `down()` for
+seguro; caso contrário, restaurar a exportação feita no passo 1.
