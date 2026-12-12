@@ -93,7 +93,12 @@ jobs:
       - name: Testes financeiros e de faturacao
         run: |
           set +e
-          php artisan test --no-ansi --filter='Financeiro|Billing|Coupon|Ifthenpay|Renewal|Credit|Advance|LatePayment' 2>&1 | tee test.log
+          # Testes so-SQLite (triggers RAISE(ABORT), DDL na transacao, assert de driver).
+          # O fin6b4b "ausencia de auditoria" apaga audit_logs e, em MariaDB, o DDL fecha
+          # a transacao do teste e contamina os seguintes. Ver B05 e B22.
+          EXCLUIR='fin6b2_falha_de_auditoria|fin6b3_reverte|fin6b4_reverte|fin6b4b_falha_de_segunda_auditoria|fin6b4b_ausencia_de_auditoria|fin6c_falha_de_auditoria|fin55_rollback|fin55c_reverte|fin55d_rollback|fin55d_bloqueia|fin56b_falha_de_auditoria|fin56b_ausencia_de_tabela|fin56c2c_resumo|fin61_rollback'
+          INCLUIR='Financeiro|Billing|Coupon|Ifthenpay|Renewal|Credit|Advance|LatePayment'
+          php artisan test --no-ansi --filter="^(?!.*(${EXCLUIR})).*(${INCLUIR})" 2>&1 | tee test.log
           exit ${PIPESTATUS[0]}
 
       - name: Resumo
