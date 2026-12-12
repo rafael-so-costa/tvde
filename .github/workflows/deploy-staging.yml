@@ -66,7 +66,7 @@ jobs:
             esac
 
             case "$FILE_PATH" in
-              resources/js/*|resources/css/*|resources/views/*|package.json|package-lock.json|vite.config.*)
+              resources/js/*|resources/css/*|resources/views/*|package.json|package-lock.json|vite.config.*|.github/workflows/deploy-staging.yml)
                 FRONTEND=true
                 ;;
             esac
@@ -181,7 +181,7 @@ jobs:
       - name: Compilar frontend
         if: steps.changes.outputs.frontend == 'true'
         env:
-          VITE_FINANCEIRO_SEMANAL_ENABLED: "false"
+          VITE_FINANCEIRO_SEMANAL_ENABLED: "true"
         run: npm run build
 
       - name: Preparar arquivos incrementais
@@ -400,7 +400,7 @@ jobs:
 
       - name: Compilar frontend
         env:
-          VITE_FINANCEIRO_SEMANAL_ENABLED: "false"
+          VITE_FINANCEIRO_SEMANAL_ENABLED: "true"
         run: npm run build
 
       - name: Montar pacote completo
