@@ -73,3 +73,12 @@ frontend com `VITE_FINANCEIRO_SEMANAL_ENABLED=false`. Por isso, no staging
 o Financeiro Semanal está escondido, seja qual for o `.env` do servidor. Para o
 ativar é preciso alterar essa variável nos dois passos de compilação de
 `.github/workflows/deploy-staging.yml` e publicar o frontend.
+
+## Regras do servidor (cPanel)
+
+- Nunca apagar `core/bootstrap/cache/config.php` (nem `routes-v7.php`, se existir). A 12/12/2026 apagar os ficheiros desta pasta deixou o site em erro 500: a app deixou de ver a `APP_KEY` e a ligação à base de dados. A causa ainda não está esclarecida (B24): o `core/.env` existe, mas o servidor depende da configuração em cache.
+- Só `packages.php` e `services.php` se regeneram sozinhos.
+- Se o site der erro 500 depois de um deploy, repor `core/bootstrap/cache/config.php` a partir da cópia de segurança do `core/`.
+- Antes de um deploy completo, fazer cópia de segurança do `core/` e guardá-la FORA do `public_html` (contém o `.env`). Nunca deixar ZIPs de backup ou de deploy na pasta do site; apagar o `frotapro-staging.zip` logo depois de extrair.
+- Preferir o deploy incremental (ficheiro a ficheiro, enviado pelo GitHub Actions a cada push para a `main`). O pacote completo só é preciso quando o `composer.json` ou o `composer.lock` mudam.
+- A configuração em cache pode ficar desatualizada face ao código novo (por exemplo `SECURITY_CSP_MODE`). Atualizá-la só depois de esclarecer o B24.
