@@ -68,11 +68,14 @@ está disponível.") enquanto estas migrações não estiverem aplicadas
 | `FINANCEIRO_EXIGIR_IMPUTACAO` | `.env` do servidor (`config/financeiro_obrigacoes.php`) | Quando `true`, validar ou fechar uma semana prepara o plano de imputação; uma falha reverte a transição. Só conta o valor booleano `true`. | `false` |
 | `VITE_FINANCEIRO_SEMANAL_ENABLED` | Compilação do frontend (não é do servidor) | `"false"` esconde o menu Financeiro e redireciona `/financeiro` para `/painel`. Sem definir, fica visível. | não definida |
 
-**Atenção:** os dois workflows de deploy (incremental e completo) compilam o
-frontend com `VITE_FINANCEIRO_SEMANAL_ENABLED=false`. Por isso, no staging
-o Financeiro Semanal está escondido, seja qual for o `.env` do servidor. Para o
-ativar é preciso alterar essa variável nos dois passos de compilação de
-`.github/workflows/deploy-staging.yml` e publicar o frontend.
+**Atenção:** os dois workflows de deploy (incremental e completo)
+compilam o frontend com `VITE_FINANCEIRO_SEMANAL_ENABLED="true"`
+desde 12/12/2026, porque o staging só tem dados de teste. Por isso o
+Financeiro Semanal está visível, seja qual for o `.env` do servidor.
+Antes de entrarem dados reais, voltar a `"false"` nos dois passos de
+compilação de `.github/workflows/deploy-staging.yml` (ou concluir o B04:
+cifrar IBAN e números de documento). Alterar esse ficheiro recompila e
+publica o frontend.
 
 ## Regras do servidor (cPanel)
 
