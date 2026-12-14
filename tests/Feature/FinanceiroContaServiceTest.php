@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Tests\Support\FalhaInjetada;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
@@ -237,9 +238,9 @@ test('fin6b2 falha de auditoria reverte criacao e alteracao', function (): void 
     $e = fin6b2Empresa($t);
     $s = app(FinanceiroContaService::class);
 
-    $trigger = "CREATE TRIGGER fin6b2_fail BEFORE INSERT ON audit_logs WHEN NEW.module = 'financeiro' BEGIN SELECT RAISE(ABORT, 'audit failure'); END";
+    $injetar = fn () => FalhaInjetada::aoInserir('audit_logs', fn (array $b) => in_array('financeiro', $b, true));
 
-    DB::unprepared($trigger);
+    $falha = $injetar();
 
     try {
         expect(fn () => $s->criar($t, fin6b2Dados($e)))
@@ -247,12 +248,12 @@ test('fin6b2 falha de auditoria reverte criacao e alteracao', function (): void 
 
         expect(FinanceiroConta::count())->toBe(0);
     } finally {
-        DB::unprepared('DROP TRIGGER fin6b2_fail');
+        $falha->desligar();
     }
 
     $c = $s->criar($t, fin6b2Dados($e));
 
-    DB::unprepared($trigger);
+    $falha = $injetar();
 
     try {
         expect(fn () => $s->atualizar($t, $c->id, ['ativo' => false]))
@@ -261,7 +262,7 @@ test('fin6b2 falha de auditoria reverte criacao e alteracao', function (): void 
         expect($c->fresh()->ativo)->toBeTrue();
         expect(fin6b2Auditoria($c->id)->count())->toBe(1);
     } finally {
-        DB::unprepared('DROP TRIGGER fin6b2_fail');
+        $falha->desligar();
     }
 });
 
