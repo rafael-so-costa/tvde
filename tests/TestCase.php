@@ -14,7 +14,6 @@ abstract class TestCase extends BaseTestCase
     private const SO_SQLITE = [
         'fin6b4b_ausencia_de_auditoria',
         'fin56b_ausencia_de_tabela',
-        'fin56c2c_resumo_provis',
     ];
 
     protected function setUp(): void
