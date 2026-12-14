@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Models\UserPermission;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Tests\Support\FalhaInjetada;
 use Illuminate\Support\Facades\Hash;
 
 uses(RefreshDatabase::class);
@@ -1429,17 +1430,8 @@ test('fin55 rollback integral se falhar auditoria semanal', function (): void {
         ])
         ->assertOk();
 
-    expect(DB::connection()->getDriverName())->toBe('sqlite');
-    expect(DB::connection()->getDatabaseName())->toBe(':memory:');
 
-    DB::unprepared(
-        "CREATE TRIGGER fin55_force_audit_failure
-         BEFORE INSERT ON financeiro_semana_eventos
-         WHEN NEW.acao = 'semana_validada'
-         BEGIN
-             SELECT RAISE(ABORT, 'FIN55_TEST_AUDIT_FAILURE');
-         END"
-    );
+    $falha = FalhaInjetada::aoInserir('financeiro_semana_eventos', fn (array $b) => in_array('semana_validada', $b, true));
 
     try {
         expect(fn () =>
@@ -1454,9 +1446,7 @@ test('fin55 rollback integral se falhar auditoria semanal', function (): void {
         )->toThrow(\Illuminate\Database\QueryException::class);
 
     } finally {
-        DB::unprepared(
-            'DROP TRIGGER IF EXISTS fin55_force_audit_failure'
-        );
+        $falha->desligar();
     }
 
     $semana = FinanceiroSemana::findOrFail($f['semana']);
@@ -1868,8 +1858,6 @@ test('fin55c reverte fecho integral quando auditoria falha', function (): void {
     [$tenant, $user, $f, $url] =
         fin55cPreparar($this, 'fin55c-rollback');
 
-    expect(DB::connection()->getDriverName())->toBe('sqlite');
-    expect(DB::connection()->getDatabaseName())->toBe(':memory:');
 
     $antes = FinanceiroItem::query()
         ->where('tenant_id', $tenant->id)
@@ -1877,14 +1865,7 @@ test('fin55c reverte fecho integral quando auditoria falha', function (): void {
         ->get()
         ->toArray();
 
-    DB::unprepared(
-        "CREATE TRIGGER fin55c_force_audit_failure
-         BEFORE INSERT ON financeiro_semana_eventos
-         WHEN NEW.acao = 'semana_fechada'
-         BEGIN
-             SELECT RAISE(ABORT, 'FIN55C_TEST_AUDIT_FAILURE');
-         END"
-    );
+    $falha = FalhaInjetada::aoInserir('financeiro_semana_eventos', fn (array $b) => in_array('semana_fechada', $b, true));
 
     try {
         expect(fn () =>
@@ -1899,9 +1880,7 @@ test('fin55c reverte fecho integral quando auditoria falha', function (): void {
         )->toThrow(\Illuminate\Database\QueryException::class);
 
     } finally {
-        DB::unprepared(
-            'DROP TRIGGER IF EXISTS fin55c_force_audit_failure'
-        );
+        $falha->desligar();
     }
 
     $semana = FinanceiroSemana::findOrFail($f['semana']);
@@ -2194,8 +2173,6 @@ test('fin55d rollback integral se falhar gravacao do snapshot', function (): voi
     [$tenant, $user, $f, $url] =
         fin55cPreparar($this, 'fin55d-rollback');
 
-    expect(DB::connection()->getDriverName())->toBe('sqlite');
-    expect(DB::connection()->getDatabaseName())->toBe(':memory:');
 
     $semanaAntes = FinanceiroSemana::findOrFail(
         $f['semana']
@@ -2212,14 +2189,7 @@ test('fin55d rollback integral se falhar gravacao do snapshot', function (): voi
         ->get()
         ->toArray();
 
-    DB::unprepared(
-        "CREATE TRIGGER fin55d_force_audit_failure
-         BEFORE INSERT ON financeiro_semana_eventos
-         WHEN NEW.acao = 'validacao_revertida'
-         BEGIN
-             SELECT RAISE(ABORT, 'FIN55D_TEST_AUDIT_FAILURE');
-         END"
-    );
+    $falha = FalhaInjetada::aoInserir('financeiro_semana_eventos', fn (array $b) => in_array('validacao_revertida', $b, true));
 
     try {
         expect(fn () =>
@@ -2234,9 +2204,7 @@ test('fin55d rollback integral se falhar gravacao do snapshot', function (): voi
         )->toThrow(\Illuminate\Database\QueryException::class);
 
     } finally {
-        DB::unprepared(
-            'DROP TRIGGER IF EXISTS fin55d_force_audit_failure'
-        );
+        $falha->desligar();
     }
 
     expect(
@@ -2285,8 +2253,6 @@ test('fin55d bloqueia reversao sem migration de snapshot', function (): void {
     [$tenant, $user, $f, $url] =
         fin55cPreparar($this, 'fin55d-schema');
 
-    expect(DB::connection()->getDriverName())->toBe('sqlite');
-    expect(DB::connection()->getDatabaseName())->toBe(':memory:');
 
     DB::table('migrations')
         ->where(
@@ -2796,8 +2762,6 @@ test('fin56b consulta auditoria financeira respeita tenant', function (): void {
 });
 
 test('fin56b falha de auditoria reverte criacao inicializacao e edicao', function (): void {
-    expect(DB::connection()->getDriverName())->toBe('sqlite');
-    expect(DB::connection()->getDatabaseName())->toBe(':memory:');
 
     $tenant = fin3Tenant('fin56b-rollback');
     $service = app(\App\Services\FinanceiroSemanalOperacaoService::class);
@@ -2811,10 +2775,7 @@ test('fin56b falha de auditoria reverte criacao inicializacao e edicao', functio
     $r = $service->criarRubrica($tenant->id, $dados);
     $antes = $r->fresh()->getAttributes();
 
-    DB::unprepared("CREATE TRIGGER fin56b_audit_fail BEFORE INSERT ON audit_logs
-        WHEN NEW.module = 'financeiro' AND (
-            NEW.action = 'updated' OR NEW.subject_label IN ('Bolt', 'Falha manual')
-        ) BEGIN SELECT RAISE(ABORT, 'FIN56B_AUDIT_FAIL'); END");
+    $falha = FalhaInjetada::aoInserir('audit_logs', fn (array $b) => in_array('financeiro', $b, true) && (in_array('updated', $b, true) || in_array('Bolt', $b, true) || in_array('Falha manual', $b, true)));
 
     try {
         expect(fn () =>
@@ -2836,7 +2797,7 @@ test('fin56b falha de auditoria reverte criacao inicializacao e edicao', functio
         )->toThrow(\Illuminate\Database\QueryException::class);
 
     } finally {
-        DB::unprepared('DROP TRIGGER IF EXISTS fin56b_audit_fail');
+        $falha->desligar();
     }
 
     expect(
@@ -2852,8 +2813,6 @@ test('fin56b falha de auditoria reverte criacao inicializacao e edicao', functio
 });
 
 test('fin56b ausencia de tabela de auditoria bloqueia escrita', function (): void {
-    expect(DB::connection()->getDriverName())->toBe('sqlite');
-    expect(DB::connection()->getDatabaseName())->toBe(':memory:');
 
     $tenant = fin3Tenant('fin56b-schema');
 
@@ -3002,8 +2961,6 @@ test('fin56c2c leituras semanais executam dentro de uma transacao', function ():
 });
 
 test('fin56c2c resumo provisório rejeita overflow inteiro sem gravar', function (): void {
-    expect(DB::connection()->getDriverName())->toBe('sqlite');
-    expect(DB::connection()->getDatabaseName())->toBe(':memory:');
 
     [$tenant, $user, $f, $url] = fin55Preparar($this, 'fin56c2c-overflow');
 
@@ -3265,13 +3222,7 @@ test('fin61 rollback da auditoria nao cria apuramento ou regularizacao', functio
     $antes = fin61Origem($f);
     $n = DB::table('financeiro_itens')->count();
 
-    DB::unprepared(
-        "CREATE TRIGGER fin61_fail
-        BEFORE INSERT ON financeiro_item_eventos
-        BEGIN
-            SELECT RAISE(ABORT, 'FIN61_TEST_AUDIT');
-        END"
-    );
+    $falha = FalhaInjetada::aoInserir('financeiro_item_eventos');
 
     try {
         expect(fn () =>
@@ -3285,7 +3236,7 @@ test('fin61 rollback da auditoria nao cria apuramento ou regularizacao', functio
         )->toThrow(\Illuminate\Database\QueryException::class);
 
     } finally {
-        DB::unprepared('DROP TRIGGER IF EXISTS fin61_fail');
+        $falha->desligar();
     }
 
     expect(DB::table('financeiro_itens')->count())->toBe($n);
