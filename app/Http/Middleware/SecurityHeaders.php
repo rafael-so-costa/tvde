@@ -23,6 +23,10 @@ class SecurityHeaders
 
         $response = $next($request);
 
+        if (! headers_sent()) {
+            header_remove('X-Powered-By');
+        }
+
         $this->definir($response, 'X-Content-Type-Options', 'nosniff');
         $this->definir($response, 'X-Frame-Options', 'SAMEORIGIN');
         $this->definir($response, 'Referrer-Policy', 'strict-origin-when-cross-origin');

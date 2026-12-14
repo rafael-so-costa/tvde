@@ -76,7 +76,7 @@
 
             <button
                 type="button"
-                onclick="localStorage.removeItem('frotapro_cookie_consent_v1'); window.location.reload();"
+                id="cookie-consent-reset"
                 class="mt-4 inline-flex h-11 items-center justify-center rounded-xl bg-indigo-600 px-5 text-sm font-semibold text-white hover:bg-indigo-700">
                 Alterar preferências de cookies
             </button>
@@ -91,6 +91,14 @@
         </section>
     </div>
 </main>
+
+<script nonce="{{ $cspNonce ?? '' }}">
+    document.getElementById('cookie-consent-reset')
+        ?.addEventListener('click', function () {
+            localStorage.removeItem('frotapro_cookie_consent_v1');
+            window.location.reload();
+        });
+</script>
 
 @include('site.partials.public-footer')
 </div>
