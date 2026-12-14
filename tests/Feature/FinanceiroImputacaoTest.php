@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Tests\Support\FalhaInjetada;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
@@ -293,25 +294,25 @@ test('fin6b3 exige permissao configurar e acesso ao tenant', function (): void {
 test('fin6b3 reverte criacao e alteracao quando auditoria falha', function (): void {
     $f = fin6b3Fixture('fin6b3-rollback');
 
-    $trigger = "CREATE TRIGGER fin6b3_abort BEFORE INSERT ON financeiro_item_eventos BEGIN SELECT RAISE(ABORT, 'audit failure'); END";
+    $injetar = fn () => FalhaInjetada::aoInserir('financeiro_item_eventos');
 
-    DB::unprepared($trigger);
+    $falha = $injetar();
 
     expect(fn () => fin6b3Assign($f))->toThrow(QueryException::class);
     expect(DB::table('financeiro_item_imputacoes')->count())->toBe(0);
 
-    DB::unprepared('DROP TRIGGER fin6b3_abort');
+    $falha->desligar();
 
     fin6b3Assign($f);
 
-    DB::unprepared($trigger);
+    $falha = $injetar();
 
     expect(fn () => fin6b3Assign($f, $f['b']))->toThrow(QueryException::class);
 
     expect(DB::table('financeiro_item_imputacoes')->value('empresa_id'))->toBe($f['a'])
         ->and(fin6b3Events($f)->count())->toBe(1);
 
-    DB::unprepared('DROP TRIGGER fin6b3_abort');
+    $falha->desligar();
 });
 
 test('fin6b3 bloqueia servico sem migration registada', function (): void {
@@ -711,9 +712,7 @@ test('fin6b4 reverte todo o conjunto se falhar a segunda obrigacao', function ()
     $p = fin6b4Preparar($f);
     $empresa = $p['grupos'][1]['empresa_id'];
 
-    DB::unprepared(
-        "CREATE TRIGGER fin6b4_abort BEFORE INSERT ON financeiro_obrigacoes WHEN NEW.empresa_id = '$empresa' BEGIN SELECT RAISE(ABORT, 'obligation failure'); END"
-    );
+    $falha = FalhaInjetada::aoInserir('financeiro_obrigacoes', fn (array $b) => in_array($empresa, $b, true));
 
     try {
         expect(fn () => fin6b4Gerar($f, $p['plano_sha256']))
@@ -722,7 +721,7 @@ test('fin6b4 reverte todo o conjunto se falhar a segunda obrigacao', function ()
         expect(DB::table('financeiro_obrigacoes')->count())->toBe(0);
 
     } finally {
-        DB::unprepared('DROP TRIGGER fin6b4_abort');
+        $falha->desligar();
     }
 
     expect(count(fin6b4Gerar($f, $p['plano_sha256'])['obrigacoes']))->toBe(2);
@@ -1081,9 +1080,7 @@ test('fin6b4b falha de segunda auditoria reverte todas as obrigacoes e logs', fu
 
     $p = fin6b4Preparar($f);
 
-    DB::unprepared(
-        "CREATE TRIGGER fin6b4b_abort BEFORE INSERT ON audit_logs WHEN NEW.auditable_type = 'financeiro_obrigacao' AND (SELECT COUNT(*) FROM audit_logs WHERE auditable_type = 'financeiro_obrigacao') = 1 BEGIN SELECT RAISE(ABORT, 'audit failure'); END"
-    );
+    $falha = FalhaInjetada::aoInserir('audit_logs', fn (array $b) => in_array('financeiro_obrigacao', $b, true), 2);
 
     try {
         expect(fn () => fin6b4Gerar($f, $p['plano_sha256']))
@@ -1093,7 +1090,7 @@ test('fin6b4b falha de segunda auditoria reverte todas as obrigacoes e logs', fu
             ->and(fin6b4bLogs($f)->count())->toBe(0);
 
     } finally {
-        DB::unprepared('DROP TRIGGER fin6b4b_abort');
+        $falha->desligar();
     }
 
     expect(count(
@@ -1600,7 +1597,7 @@ test('fin6c falha de auditoria reverte primeiro pagamento e lancamento', functio
 
     $f = fin6cFixture('fin6c-audit');
 
-    DB::unprepared("CREATE TRIGGER fin6c_audit_abort BEFORE INSERT ON audit_logs WHEN NEW.auditable_type = 'financeiro_liquidacao' BEGIN SELECT RAISE(ABORT, 'audit failure'); END");
+    $falha = FalhaInjetada::aoInserir('audit_logs', fn (array $b) => in_array('financeiro_liquidacao', $b, true));
 
     try {
 
@@ -1612,7 +1609,7 @@ test('fin6c falha de auditoria reverte primeiro pagamento e lancamento', functio
             ->and(fin6cAudits()->count())->toBe(0);
 
     } finally {
-        DB::unprepared('DROP TRIGGER fin6c_audit_abort');
+        $falha->desligar();
     }
 
     expect(fin6cRegistar($f, fin6cDados($f))['estado'])->toBe('parcial');
@@ -1626,7 +1623,7 @@ test('fin6c falha de auditoria reverte liquidacao adicional', function (): void 
 
     $antes = fin6cConsultar($f);
 
-    DB::unprepared("CREATE TRIGGER fin6c_audit_abort BEFORE INSERT ON audit_logs WHEN NEW.auditable_type = 'financeiro_liquidacao' BEGIN SELECT RAISE(ABORT, 'audit failure'); END");
+    $falha = FalhaInjetada::aoInserir('audit_logs', fn (array $b) => in_array('financeiro_liquidacao', $b, true));
 
     try {
 
@@ -1637,7 +1634,7 @@ test('fin6c falha de auditoria reverte liquidacao adicional', function (): void 
             ->and(fin6cAudits()->count())->toBe(1);
 
     } finally {
-        DB::unprepared('DROP TRIGGER fin6c_audit_abort');
+        $falha->desligar();
     }
 });
 
@@ -1863,7 +1860,7 @@ test('fin6de falha de auditoria reverte apenas comprovativo', function (): void 
 
     fin6b3bLogin($this,$f['user']);
 
-    DB::unprepared("CREATE TRIGGER fin6de_fail BEFORE INSERT ON audit_logs WHEN NEW.auditable_type='financeiro_comprovativo' BEGIN SELECT RAISE(ABORT,'audit failure'); END");
+    $falha = FalhaInjetada::aoInserir('audit_logs', fn (array $b) => in_array('financeiro_comprovativo', $b, true));
 
     try {
         $this->withoutExceptionHandling();
@@ -1877,7 +1874,7 @@ test('fin6de falha de auditoria reverte apenas comprovativo', function (): void 
             ->and(DB::table('financeiro_pagamentos')->count())->toBe(1);
 
     } finally {
-        DB::unprepared('DROP TRIGGER fin6de_fail');
+        $falha->desligar();
         $this->withExceptionHandling();
     }
 

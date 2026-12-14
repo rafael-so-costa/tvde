@@ -12,12 +12,7 @@ abstract class TestCase extends BaseTestCase
      * ficam saltados. Ver B05 e B22 (reescrever a injecao de falha em PHP).
      */
     private const SO_SQLITE = [
-        'fin6b3_reverte_criacao',
-        'fin6b4_reverte_todo',
-        'fin6b4b_falha_de_segunda_auditoria',
         'fin6b4b_ausencia_de_auditoria',
-        'fin6c_falha_de_auditoria',
-        'fin6de_falha_de_auditoria',
         'fin55_rollback_integral',
         'fin55c_reverte_fecho',
         'fin55d_rollback_integral',
