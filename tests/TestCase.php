@@ -7,9 +7,11 @@ use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
 abstract class TestCase extends BaseTestCase
 {
     /**
-     * Testes que simulam falhas de auditoria com CREATE TRIGGER ... RAISE(ABORT)
-     * ou com DDL (sintaxe so SQLite) e afirmam driver sqlite. Em MySQL/MariaDB
-     * ficam saltados. Ver B05 e B22 (reescrever a injecao de falha em PHP).
+     * Testes so-SQLite, saltados em MySQL/MariaDB: precisam de DDL (apagar ou
+     * renomear a tabela de auditoria), que no MariaDB faz commit implicito e
+     * suja a base dos testes seguintes. A injecao de falhas de escrita e feita
+     * em PHP (Tests\Support\FalhaInjetada), por isso corre nos dois motores.
+     * Ver B22.
      */
     private const SO_SQLITE = [
         'fin6b4b_ausencia_de_auditoria',
